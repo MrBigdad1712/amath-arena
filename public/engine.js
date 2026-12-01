@@ -1,0 +1,794 @@
+// A-Math Tournament Engine (KOTH, Swiss, Round Robin, Max Spread Caps, Bye, Overtime, Finals)
+// Pure ES Module — works in both Browser and Node.js
+
+export const DEFAULT_RULES = {
+  qualifyingRounds: 5,
+  roundMaxSpreads: [250, 250, 250, 250, 200],
+  winPoints: 2,
+  drawPoints: 1,
+  lossPoints: 0,
+  byePoints: 2,
+  byeSpread: 100,
+  overtimePenaltyPerMin: 10,
+  timeLimitMinutes: 22,
+  pairingMode: 'koth', // 'koth' | 'swiss' | 'round_robin'
+  avoidSameSchoolR1: true,
+  finalsGames: 2, // 1 (Rule 2.5) or 2 (Rule 7.1-7.5)
+  finalsFormatConfirmed: false,
+  finalsConfirmedBy: '',
+  finalsConfirmedAt: null,
+};
+
+export function createId(prefix = 'id') {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function createDivision({ id, name, level, description = '', rules = {} }) {
+  const mergedRules = {
+    ...DEFAULT_RULES,
+    ...rules,
+    roundMaxSpreads: Array.isArray(rules.roundMaxSpreads)
+      ? [...rules.roundMaxSpreads]
+      : [...DEFAULT_RULES.roundMaxSpreads],
+  };
+  return {
+    id: id || createId('div'),
+    name,
+    level,
+    description,
+    createdAt: new Date().toISOString(),
+    rules: mergedRules,
+    teams: [],
+    rounds: [], // [{ roundNumber, mode, maxSpread, matches: [...] }]
+    finals: {
+      enabled: false,
+      teamAId: null,
+      teamBId: null,
+      games: [
+        { gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 },
+        { gameNumber: 2, rawA: null, rawB: null, overA: 0, overB: 0 },
+      ],
+      tiebreakGames: [
+        { gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 },
+      ],
+    },
+  };
+}
+
+export function createInitialState() {
+  return {
+    version: 1,
+    tournamentName: 'การแข่งขัน A-Math (ต่อสมการคณิตศาสตร์)',
+    updatedAt: new Date().toISOString(),
+    activeDivisionId: 'div_primary',
+    divisions: [
+      createDivision({
+        id: 'div_primary',
+        name: 'ระดับประถมศึกษาตอนปลาย',
+        level: 'ป.4–ป.6',
+        description: 'ประเภททีม ไม่เกิน 2 คน • ระบบ 5 เกมคัดเลือก (KOTH) + รอบชิงชนะเลิศ',
+      }),
+      createDivision({
+        id: 'div_secondary',
+        name: 'ระดับมัธยมศึกษาตอนต้น',
+        level: 'ม.1–ม.3',
+        description: 'ประเภททีม ไม่เกิน 2 คน • ระบบ 5 เกมคัดเลือก (KOTH) + รอบชิงชนะเลิศ',
+      }),
+    ],
+  };
+}
+
+export function getRoundMaxSpread(rules, roundNumber) {
+  const arr = rules.roundMaxSpreads || DEFAULT_RULES.roundMaxSpreads;
+  const idx = roundNumber - 1;
+  if (idx >= 0 && idx < arr.length && Number.isFinite(Number(arr[idx]))) {
+    return Math.max(0, Number(arr[idx]));
+  }
+  return roundNumber >= 5 ? 200 : 250;
+}
+
+export function clampSpread(rawSpread, maxSpread) {
+  if (!Number.isFinite(maxSpread) || maxSpread <= 0) return rawSpread;
+  if (rawSpread > maxSpread) return maxSpread;
+  if (rawSpread < -maxSpread) return -maxSpread;
+  return rawSpread;
+}
+
+/**
+ * Evaluate a single match with overtime penalties and max spread cap.
+ */
+export function evaluateMatch(match, rules, roundMaxSpread) {
+  if (match.isBye) {
+    const byePts = Number(rules.byePoints ?? 2);
+    const byeSpread = Number(rules.byeSpread ?? 100);
+    return {
+      completed: true,
+      isBye: true,
+      netA: null,
+      netB: null,
+      rawSpreadA: byeSpread,
+      cappedSpreadA: byeSpread,
+      cappedSpreadB: 0,
+      isCapped: false,
+      pointsA: byePts,
+      pointsB: 0,
+      resultA: 'BYE',
+      resultB: null,
+    };
+  }
+
+  const rawA = match.rawA === '' || match.rawA === null || match.rawA === undefined ? null : Number(match.rawA);
+  const rawB = match.rawB === '' || match.rawB === null || match.rawB === undefined ? null : Number(match.rawB);
+
+  if (rawA === null || rawB === null || !Number.isFinite(rawA) || !Number.isFinite(rawB)) {
+    return {
+      completed: false,
+      isBye: false,
+      netA: null,
+      netB: null,
+      rawSpreadA: 0,
+      cappedSpreadA: 0,
+      cappedSpreadB: 0,
+      isCapped: false,
+      pointsA: 0,
+      pointsB: 0,
+      resultA: null,
+      resultB: null,
+    };
+  }
+
+  const penaltyRate = Number(rules.overtimePenaltyPerMin ?? 10);
+  const overA = Math.max(0, Math.ceil(Number(match.overA || 0)));
+  const overB = Math.max(0, Math.ceil(Number(match.overB || 0)));
+
+  const netA = rawA - overA * penaltyRate;
+  const netB = rawB - overB * penaltyRate;
+  const rawSpreadA = netA - netB;
+  const maxCap = Number(roundMaxSpread);
+  const cappedSpreadA = clampSpread(rawSpreadA, maxCap);
+  const cappedSpreadB = -cappedSpreadA;
+  const isCapped = Math.abs(rawSpreadA) > maxCap && maxCap > 0;
+
+  let pointsA, pointsB, resultA, resultB;
+  if (netA > netB) {
+    pointsA = Number(rules.winPoints ?? 2);
+    pointsB = Number(rules.lossPoints ?? 0);
+    resultA = 'W';
+    resultB = 'L';
+  } else if (netB > netA) {
+    pointsA = Number(rules.lossPoints ?? 0);
+    pointsB = Number(rules.winPoints ?? 2);
+    resultA = 'L';
+    resultB = 'W';
+  } else {
+    pointsA = Number(rules.drawPoints ?? 1);
+    pointsB = Number(rules.drawPoints ?? 1);
+    resultA = 'D';
+    resultB = 'D';
+  }
+
+  return {
+    completed: true,
+    isBye: false,
+    netA,
+    netB,
+    penaltyA: overA * penaltyRate,
+    penaltyB: overB * penaltyRate,
+    rawSpreadA,
+    cappedSpreadA,
+    cappedSpreadB,
+    isCapped,
+    pointsA,
+    pointsB,
+    resultA,
+    resultB,
+  };
+}
+
+/**
+ * Compute full standings table up to a given round (or all completed matches).
+ */
+export function calculateStandings(division, upToRound = Infinity) {
+  const { teams, rounds, rules } = division;
+  const map = new Map();
+
+  for (const team of teams) {
+    map.set(team.id, {
+      teamId: team.id,
+      code: team.code || '',
+      name: team.name,
+      school: team.school || '',
+      members: team.members || [],
+      played: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      byes: 0,
+      matchPoints: 0,
+      cappedSpread: 0,
+      rawSpread: 0,
+      totalNetScore: 0,
+      firstCount: 0,
+      opponents: [],
+      history: [],
+    });
+  }
+
+  const sortedRounds = [...rounds]
+    .filter((r) => r.roundNumber <= upToRound)
+    .sort((a, b) => a.roundNumber - b.roundNumber);
+
+  for (const round of sortedRounds) {
+    const cap = Number.isFinite(Number(round.maxSpread))
+      ? Number(round.maxSpread)
+      : getRoundMaxSpread(rules, round.roundNumber);
+
+    for (const m of round.matches) {
+      const ev = evaluateMatch(m, rules, cap);
+      if (!ev.completed) continue;
+
+      if (ev.isBye) {
+        const sA = map.get(m.teamAId);
+        if (sA) {
+          sA.played += 1;
+          sA.wins += 1;
+          sA.byes += 1;
+          sA.matchPoints += ev.pointsA;
+          sA.cappedSpread += ev.cappedSpreadA;
+          sA.rawSpread += ev.rawSpreadA;
+          sA.history.push({
+            round: round.roundNumber,
+            result: 'BYE',
+            points: ev.pointsA,
+            spread: ev.cappedSpreadA,
+            opponentId: null,
+          });
+        }
+        continue;
+      }
+
+      const sA = map.get(m.teamAId);
+      const sB = map.get(m.teamBId);
+      if (sA) {
+        sA.played += 1;
+        sA.firstCount += 1;
+        if (ev.resultA === 'W') sA.wins += 1;
+        else if (ev.resultA === 'D') sA.draws += 1;
+        else sA.losses += 1;
+        sA.matchPoints += ev.pointsA;
+        sA.cappedSpread += ev.cappedSpreadA;
+        sA.rawSpread += ev.rawSpreadA;
+        sA.totalNetScore += ev.netA;
+        sA.opponents.push(m.teamBId);
+        sA.history.push({
+          round: round.roundNumber,
+          result: ev.resultA,
+          points: ev.pointsA,
+          spread: ev.cappedSpreadA,
+          score: ev.netA,
+          oppScore: ev.netB,
+          opponentId: m.teamBId,
+        });
+      }
+      if (sB) {
+        sB.played += 1;
+        if (ev.resultB === 'W') sB.wins += 1;
+        else if (ev.resultB === 'D') sB.draws += 1;
+        else sB.losses += 1;
+        sB.matchPoints += ev.pointsB;
+        sB.cappedSpread += ev.cappedSpreadB;
+        sB.rawSpread += -ev.rawSpreadA;
+        sB.totalNetScore += ev.netB;
+        sB.opponents.push(m.teamAId);
+        sB.history.push({
+          round: round.roundNumber,
+          result: ev.resultB,
+          points: ev.pointsB,
+          spread: ev.cappedSpreadB,
+          score: ev.netB,
+          oppScore: ev.netA,
+          opponentId: m.teamAId,
+        });
+      }
+    }
+  }
+
+  const list = Array.from(map.values());
+
+  // Official ranking order per Rule 3.2:
+  // 1. Match points (Win=2, Draw=1, Loss=0)
+  // 2. Cumulative capped spread
+  // 3. Raw spread (secondary tie-info)
+  // 4. Total net score
+  // 5. Team code / name (deterministic)
+  list.sort((a, b) => {
+    if (b.matchPoints !== a.matchPoints) return b.matchPoints - a.matchPoints;
+    if (b.cappedSpread !== a.cappedSpread) return b.cappedSpread - a.cappedSpread;
+    if (b.rawSpread !== a.rawSpread) return b.rawSpread - a.rawSpread;
+    if (b.totalNetScore !== a.totalNetScore) return b.totalNetScore - a.totalNetScore;
+    return (a.code || a.name).localeCompare(b.code || b.name, 'th');
+  });
+
+  // Assign official ranks & flag exact ties on (matchPoints + cappedSpread)
+  for (let i = 0; i < list.length; i++) {
+    const prev = list[i - 1];
+    const curr = list[i];
+    const next = list[i + 1];
+    const tiedWithPrev =
+      prev && prev.matchPoints === curr.matchPoints && prev.cappedSpread === curr.cappedSpread;
+    const tiedWithNext =
+      next && next.matchPoints === curr.matchPoints && next.cappedSpread === curr.cappedSpread;
+
+    curr.rank = tiedWithPrev ? prev.rank : i + 1;
+    curr.displayOrder = i + 1;
+    curr.isTied = Boolean(tiedWithPrev || tiedWithNext);
+    // Flag critical ties around top-2 cutoff or 3rd place cutoff
+    curr.isCriticalTie =
+      curr.isTied && curr.played > 0 && (curr.displayOrder <= 4);
+  }
+
+  return list;
+}
+
+/**
+ * Shuffle helper (Fisher-Yates)
+ */
+function shuffle(array) {
+  const arr = [...array];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
+ * Pick Bye team for odd count:
+ * Rule: Lowest-ranked team that has NOT received a Bye yet (or fewest byes).
+ */
+function pickByeIndex(orderedStandings) {
+  if (orderedStandings.length % 2 === 0) return -1;
+  let minByes = Infinity;
+  for (const s of orderedStandings) {
+    if (s.byes < minByes) minByes = s.byes;
+  }
+  for (let i = orderedStandings.length - 1; i >= 0; i--) {
+    if (orderedStandings[i].byes === minByes) {
+      return i;
+    }
+  }
+  return orderedStandings.length - 1;
+}
+
+/**
+ * Balance who goes first (teamA = starts first) based on fewer firstCount
+ */
+function orderFirstPlayer(stat1, stat2) {
+  if (stat1.firstCount < stat2.firstCount) return [stat1, stat2];
+  if (stat2.firstCount < stat1.firstCount) return [stat2, stat1];
+  return [stat1, stat2];
+}
+
+/**
+ * Generate Round 1 Random pairings (optionally avoiding same school)
+ */
+function generateRandomPairings(division) {
+  const standings = calculateStandings(division, 0);
+  let pool = shuffle(standings);
+  let byeTeam = null;
+
+  if (pool.length % 2 === 1) {
+    byeTeam = pool.pop();
+  }
+
+  const avoidSchool = Boolean(division.rules.avoidSameSchoolR1);
+  if (avoidSchool && pool.length >= 4) {
+    // Try up to 40 random shuffles to minimize same-school clashes
+    let bestPool = pool;
+    let bestClashes = Infinity;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const candidate = attempt === 0 ? pool : shuffle(pool);
+      let clashes = 0;
+      for (let i = 0; i < candidate.length; i += 2) {
+        const s1 = (candidate[i].school || '').trim().toLowerCase();
+        const s2 = (candidate[i + 1].school || '').trim().toLowerCase();
+        if (s1 && s2 && s1 === s2) clashes++;
+      }
+      if (clashes < bestClashes) {
+        bestClashes = clashes;
+        bestPool = candidate;
+        if (clashes === 0) break;
+      }
+    }
+    pool = bestPool;
+  }
+
+  const matches = [];
+  let table = 1;
+  for (let i = 0; i < pool.length; i += 2) {
+    matches.push({
+      id: createId('m'),
+      table: table++,
+      teamAId: pool[i].teamId,
+      teamBId: pool[i + 1].teamId,
+      rawA: null,
+      rawB: null,
+      overA: 0,
+      overB: 0,
+      isBye: false,
+      isRematch: false,
+    });
+  }
+
+  if (byeTeam) {
+    matches.push({
+      id: createId('m'),
+      table: table++,
+      teamAId: byeTeam.teamId,
+      teamBId: null,
+      rawA: null,
+      rawB: null,
+      overA: 0,
+      overB: 0,
+      isBye: true,
+      isRematch: false,
+    });
+  }
+
+  return matches;
+}
+
+/**
+ * Generate King of the Hill (KOTH) pairings per Rule 2.2:
+ * Rank 1 vs Rank 2, Rank 3 vs Rank 4, ...
+ */
+function generateKothPairings(division, roundNumber) {
+  const standings = calculateStandings(division, roundNumber - 1);
+  const pool = [...standings];
+  let byeTeam = null;
+
+  const byeIdx = pickByeIndex(pool);
+  if (byeIdx !== -1) {
+    byeTeam = pool.splice(byeIdx, 1)[0];
+  }
+
+  const matches = [];
+  let table = 1;
+  for (let i = 0; i < pool.length; i += 2) {
+    const [first, second] = orderFirstPlayer(pool[i], pool[i + 1]);
+    const isRematch = first.opponents.includes(second.teamId);
+    matches.push({
+      id: createId('m'),
+      table: table++,
+      teamAId: first.teamId,
+      teamBId: second.teamId,
+      rawA: null,
+      rawB: null,
+      overA: 0,
+      overB: 0,
+      isBye: false,
+      isRematch,
+    });
+  }
+
+  if (byeTeam) {
+    matches.push({
+      id: createId('m'),
+      table: table++,
+      teamAId: byeTeam.teamId,
+      teamBId: null,
+      rawA: null,
+      rawB: null,
+      overA: 0,
+      overB: 0,
+      isBye: true,
+      isRematch: false,
+    });
+  }
+
+  return matches;
+}
+
+/**
+ * Generate Swiss (No-Rematch preference) pairings with backtracking
+ */
+function generateSwissPairings(division, roundNumber) {
+  const standings = calculateStandings(division, roundNumber - 1);
+  const pool = [...standings];
+  let byeTeam = null;
+
+  const byeIdx = pickByeIndex(pool);
+  if (byeIdx !== -1) {
+    byeTeam = pool.splice(byeIdx, 1)[0];
+  }
+
+  const pairs = [];
+  function backtrack(remaining, allowRematch) {
+    if (remaining.length === 0) return true;
+    const first = remaining[0];
+    for (let i = 1; i < remaining.length; i++) {
+      const cand = remaining[i];
+      const playedBefore = first.opponents.includes(cand.teamId);
+      if (!allowRematch && playedBefore) continue;
+
+      const nextRem = remaining.filter((_, idx) => idx !== 0 && idx !== i);
+      pairs.push([first, cand, playedBefore]);
+      if (backtrack(nextRem, allowRematch)) return true;
+      pairs.pop();
+    }
+    return false;
+  }
+
+  if (!backtrack(pool, false)) {
+    pairs.length = 0;
+    backtrack(pool, true);
+  }
+
+  const matches = [];
+  let table = 1;
+  for (const [p1, p2, playedBefore] of pairs) {
+    const [first, second] = orderFirstPlayer(p1, p2);
+    matches.push({
+      id: createId('m'),
+      table: table++,
+      teamAId: first.teamId,
+      teamBId: second.teamId,
+      rawA: null,
+      rawB: null,
+      overA: 0,
+      overB: 0,
+      isBye: false,
+      isRematch: playedBefore,
+    });
+  }
+
+  if (byeTeam) {
+    matches.push({
+      id: createId('m'),
+      table: table++,
+      teamAId: byeTeam.teamId,
+      teamBId: null,
+      rawA: null,
+      rawB: null,
+      overA: 0,
+      overB: 0,
+      isBye: true,
+      isRematch: false,
+    });
+  }
+
+  return matches;
+}
+
+/**
+ * Generate full Round Robin schedule (Berger / Circle Method) for < 7 teams (Rule 2.7)
+ */
+export function generateRoundRobinSchedule(division) {
+  const teamIds = division.teams.map((t) => t.id);
+  if (teamIds.length < 2) return [];
+
+  const list = [...teamIds];
+  const hasGhost = list.length % 2 === 1;
+  if (hasGhost) list.push(null);
+
+  const n = list.length;
+  const totalRounds = n - 1;
+  const schedule = [];
+
+  for (let r = 0; r < totalRounds; r++) {
+    const roundNumber = r + 1;
+    const matches = [];
+    let table = 1;
+
+    for (let i = 0; i < n / 2; i++) {
+      const a = list[i];
+      const b = list[n - 1 - i];
+      if (a === null || b === null) {
+        const activeId = a || b;
+        matches.push({
+          id: createId('m'),
+          table: table++,
+          teamAId: activeId,
+          teamBId: null,
+          rawA: null,
+          rawB: null,
+          overA: 0,
+          overB: 0,
+          isBye: true,
+          isRematch: false,
+        });
+      } else {
+        // Alternate first player each round
+        const [first, second] = (r + i) % 2 === 0 ? [a, b] : [b, a];
+        matches.push({
+          id: createId('m'),
+          table: table++,
+          teamAId: first,
+          teamBId: second,
+          rawA: null,
+          rawB: null,
+          overA: 0,
+          overB: 0,
+          isBye: false,
+          isRematch: false,
+        });
+      }
+    }
+
+    // Move Bye to last table
+    matches.sort((x, y) => Number(x.isBye) - Number(y.isBye));
+    matches.forEach((m, idx) => {
+      m.table = idx + 1;
+    });
+
+    schedule.push({
+      roundNumber,
+      mode: 'round_robin',
+      maxSpread: getRoundMaxSpread(division.rules, roundNumber),
+      matches,
+    });
+
+    // Rotate (keep index 0 fixed)
+    const last = list.pop();
+    list.splice(1, 0, last);
+  }
+
+  return schedule;
+}
+
+/**
+ * Generate the next round for a division
+ */
+export function generateNextRound(division, modeOverride = null) {
+  if (division.teams.length < 2) {
+    throw new Error('ต้องมีผู้เข้าแข่งขันอย่างน้อย 2 ทีมก่อนเริ่มประกบคู่');
+  }
+
+  const nextRoundNum = division.rounds.length + 1;
+  const mode = modeOverride || (nextRoundNum === 1 ? 'random' : division.rules.pairingMode || 'koth');
+
+  let matches;
+  if (mode === 'random') {
+    matches = generateRandomPairings(division);
+  } else if (mode === 'swiss') {
+    matches = generateSwissPairings(division, nextRoundNum);
+  } else {
+    matches = generateKothPairings(division, nextRoundNum);
+  }
+
+  return {
+    roundNumber: nextRoundNum,
+    mode,
+    maxSpread: getRoundMaxSpread(division.rules, nextRoundNum),
+    createdAt: new Date().toISOString(),
+    matches,
+  };
+}
+
+/**
+ * Evaluate Finals (Supports Rule 2.5: 1-game Finals AND Rule 7.1-7.5: 2-game aggregate + repeatable Tiebreak boards)
+ */
+export function evaluateFinals(division) {
+  const { finals, rules } = division;
+  const standings = calculateStandings(division);
+  const top1 = standings[0] || null;
+  const top2 = standings[1] || null;
+  const top3 = standings[2] || null;
+
+  const teamAId = finals.teamAId || (top1 ? top1.teamId : null);
+  const teamBId = finals.teamBId || (top2 ? top2.teamId : null);
+  const invalidSameTeam = Boolean(teamAId && teamBId && teamAId === teamBId);
+  const finalsGamesCount = Number(rules.finalsGames ?? 2);
+  const penaltyRate = Number(rules.overtimePenaltyPerMin ?? 10);
+  const formatConfirmed = Boolean(rules.finalsFormatConfirmed);
+
+  const gamesToUse = (finals.games || []).slice(0, finalsGamesCount);
+  let totalA = 0;
+  let totalB = 0;
+  let completedCount = 0;
+
+  const evalBoard = (g, idx) => {
+    const rawA = g?.rawA === '' || g?.rawA === null || g?.rawA === undefined ? null : Number(g.rawA);
+    const rawB = g?.rawB === '' || g?.rawB === null || g?.rawB === undefined ? null : Number(g.rawB);
+    const overA = Math.max(0, Math.ceil(Number(g?.overA || 0)));
+    const overB = Math.max(0, Math.ceil(Number(g?.overB || 0)));
+    if (rawA === null || rawB === null || !Number.isFinite(rawA) || !Number.isFinite(rawB)) {
+      return { gameNumber: idx + 1, completed: false, netA: null, netB: null };
+    }
+    return {
+      gameNumber: idx + 1,
+      completed: true,
+      netA: rawA - overA * penaltyRate,
+      netB: rawB - overB * penaltyRate,
+    };
+  };
+
+  const gameResults = gamesToUse.map((g, idx) => {
+    const res = evalBoard(g, idx);
+    if (res.completed) {
+      totalA += res.netA;
+      totalB += res.netB;
+      completedCount += 1;
+    }
+    return res;
+  });
+
+  const allMainGamesDone = completedCount === finalsGamesCount && finalsGamesCount > 0 && !invalidSameTeam;
+  const needsTiebreak = allMainGamesDone && totalA === totalB;
+
+  // Backward-compatible normalization for tiebreakGames array
+  const rawTbList = Array.isArray(finals.tiebreakGames) && finals.tiebreakGames.length > 0
+    ? finals.tiebreakGames
+    : finals.tiebreakGame
+      ? [finals.tiebreakGame]
+      : [{ gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 }];
+
+  const tbResults = needsTiebreak ? rawTbList.map((g, idx) => evalBoard(g, idx)) : [];
+  let winnerFromTb = null;
+  let tbStillTied = false;
+
+  if (needsTiebreak && tbResults.length > 0) {
+    for (const r of tbResults) {
+      if (!r.completed) {
+        tbStillTied = false;
+        break;
+      }
+      if (r.netA > r.netB) {
+        winnerFromTb = 'A';
+        tbStillTied = false;
+        break;
+      } else if (r.netB > r.netA) {
+        winnerFromTb = 'B';
+        tbStillTied = false;
+        break;
+      } else {
+        tbStillTied = true;
+      }
+    }
+  }
+
+  let provisionalWinnerId = null;
+  let provisionalRunnerUpId = null;
+
+  if (allMainGamesDone) {
+    if (totalA > totalB) {
+      provisionalWinnerId = teamAId;
+      provisionalRunnerUpId = teamBId;
+    } else if (totalB > totalA) {
+      provisionalWinnerId = teamBId;
+      provisionalRunnerUpId = teamAId;
+    } else if (winnerFromTb === 'A') {
+      provisionalWinnerId = teamAId;
+      provisionalRunnerUpId = teamBId;
+    } else if (winnerFromTb === 'B') {
+      provisionalWinnerId = teamBId;
+      provisionalRunnerUpId = teamAId;
+    }
+  }
+
+  // Official champion is only declared once the committee confirms the finals format!
+  const championId = formatConfirmed ? provisionalWinnerId : null;
+  const runnerUpId = formatConfirmed ? provisionalRunnerUpId : null;
+
+  return {
+    teamAId,
+    teamBId,
+    invalidSameTeam,
+    thirdPlaceId: top3 ? top3.teamId : null,
+    finalsGamesCount,
+    formatConfirmed,
+    gameResults,
+    totalA,
+    totalB,
+    allMainGamesDone,
+    needsTiebreak,
+    tbResults,
+    tbResult: tbResults[tbResults.length - 1] || { completed: false, netA: null, netB: null },
+    tbStillTied,
+    provisionalWinnerId,
+    provisionalRunnerUpId,
+    championId,
+    runnerUpId,
+  };
+}
+

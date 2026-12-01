@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A-Math Arena — ระบบจัดการแข่งขันและประกบคู่เอแม็ท</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Organizer App Root -->
+  <div id="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">A=</div>
+          <div>
+            <h1 class="brand-title" id="header-tournament-name">การแข่งขัน A-Math (ต่อสมการคณิตศาสตร์)</h1>
+            <div class="brand-sub">
+              <span id="sync-status-text">บันทึกอัตโนมัติในเครื่อง</span>
+            </div>
+          </div>
+        </div>
+        <div class="topbar-actions" id="organizer-actions">
+          <button class="btn btn-ghost-light btn-sm" id="btn-open-clock" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            นาฬิกา 22 นาที
+          </button>
+          <button class="btn btn-ghost-light btn-sm" id="btn-open-projector" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            จอโปรเจกเตอร์
+          </button>
+          <button class="btn btn-accent btn-sm" id="btn-open-share" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3v1M14 18h1v3"/></svg>
+            แชร์ QR ดูผลสด
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Division / Project Switcher -->
+    <div class="division-bar">
+      <div class="division-bar-inner">
+        <div class="division-pills" id="division-pills"></div>
+        <div id="division-meta-right" style="font-size:13px;color:var(--color-text-muted);"></div>
+      </div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="container" id="main-content"></main>
+  </div>
+
+  <!-- Projector Fullscreen Overlay -->
+  <div class="projector-overlay" id="projector-overlay" role="dialog" aria-modal="true" aria-label="หน้าจอโปรเจกเตอร์">
+    <div class="proj-header">
+      <div>
+        <div class="proj-title" id="proj-title">A-Math Arena</div>
+        <div class="proj-subtitle" id="proj-subtitle"></div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+        <button class="btn btn-ghost-light btn-sm" data-proj-slide="pairings" type="button">ใบประกบคู่รอบล่าสุด</button>
+        <button class="btn btn-ghost-light btn-sm" data-proj-slide="standings" type="button">ตารางอันดับ</button>
+        <button class="btn btn-ghost-light btn-sm" data-proj-slide="finals" type="button">รอบชิงชนะเลิศ</button>
+        <button class="btn btn-ghost-light btn-sm" id="btn-proj-autorotate" type="button">สลับหน้าอัตโนมัติ: ปิด</button>
+        <button class="btn btn-ghost-light btn-sm" id="btn-proj-fullscreen" type="button">เต็มจอ</button>
+        <button class="btn btn-accent btn-sm" id="btn-close-projector" type="button">ปิดหน้าจอ</button>
+      </div>
+    </div>
+    <div class="proj-body" id="proj-body"></div>
+  </div>
+
+  <!-- Generic Modal Container -->
+  <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal" id="modal-box"></div>
+  </div>
+
+  <!-- Print Area -->
+  <div id="print-area"></div>
+
+  <!-- Toasts -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

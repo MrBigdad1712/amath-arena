@@ -36,7 +36,7 @@ import {
   encodeSnapshot,
   decodeSnapshot,
   buildViewerUrl,
-} from './sync.js';
+} from './sync.js?v=20261201b';
 
 const STORAGE_KEY = 'amath_arena_state_v1';
 
@@ -114,9 +114,15 @@ function loadState() {
 
 let autoPushTimeout = null;
 let pinPromptShown = false;
+let lastLocalEditAt = 0;
+let isCloudPushing = false;
+let hasUnsyncedLocalEdits = false;
+let cloudRowTimestamps = {};
+let organizerPollTimer = null;
 
 function persistState(triggerSync = true, syncAllDivisions = false) {
   state.updatedAt = new Date().toISOString();
+  lastLocalEditAt = Date.now();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (e) {
@@ -129,35 +135,45 @@ function persistState(triggerSync = true, syncAllDivisions = false) {
       // 1. Supabase Cloud Auto-Save (per-division row so Primary & Secondary never overwrite each other!)
       if (isSupabaseConfigured(syncCfg)) {
         if (!adminPin) {
-          updateSyncStatusLabel('สำรองในเครื่องแล้ว • ใส่ PIN กรรมการเพื่อซิงค์ Cloud');
-          if (!pinPromptShown) {
+          hasUnsyncedLocalEdits = true;
+          updateSyncStatusLabel('ยังไม่ซิงค์ Cloud • กรุณาใส่ PIN กรรมการ');
+          if (!pinPromptShown && !document.getElementById('modal-backdrop')?.classList.contains('open')) {
             pinPromptShown = true;
-            showToast('กรุณากดปุ่ม "เข้าสู่โหมดกรรมการ (PIN)" มุมขวาบนเพื่อบันทึกขึ้นฐานข้อมูลกลางค่ะ', 'info');
+            showToast('กรุณาใส่ PIN กรรมการ (2569) เพื่อให้ข้อมูลซิงค์ไปทุกเครื่องอัตโนมัติค่ะ', 'info');
+            openAdminPinModal();
           }
         } else {
+          isCloudPushing = true;
           try {
             updateSyncStatusLabel('กำลังบันทึกขึ้น Cloud...');
             if (syncAllDivisions) {
               for (let i = 0; i < state.divisions.length; i++) {
-                await upsertDivisionToSupabase(syncCfg, adminPin, state.divisions[i], i, state.tournamentName);
+                const ts = await upsertDivisionToSupabase(syncCfg, adminPin, state.divisions[i], i, state.tournamentName);
+                if (ts) cloudRowTimestamps[state.divisions[i].id] = ts;
               }
             } else {
               const div = getActiveDivision();
               const idx = Math.max(0, state.divisions.findIndex((d) => d.id === div.id));
-              await upsertDivisionToSupabase(syncCfg, adminPin, div, idx, state.tournamentName);
+              const ts = await upsertDivisionToSupabase(syncCfg, adminPin, div, idx, state.tournamentName);
+              if (ts) cloudRowTimestamps[div.id] = ts;
             }
             supabaseOnline = true;
-            updateSyncStatusLabel('ซิงค์ฐานข้อมูลกลาง Cloud แล้ว ✓');
+            hasUnsyncedLocalEdits = false;
+            updateSyncStatusLabel('ซิงค์ขึ้น Cloud แล้ว ✓');
           } catch (err) {
             if (err.message === 'INVALID_PIN') {
               adminPin = '';
               setSessionAdminPin('');
+              hasUnsyncedLocalEdits = true;
               updateAdminPinButton();
               showToast('รหัส PIN กรรมการไม่ถูกต้อง กรุณากรอกใหม่อีกครั้งค่ะ', 'error');
               openAdminPinModal();
             } else {
+              hasUnsyncedLocalEdits = true;
               updateSyncStatusLabel('ออฟไลน์ (สำรองในเครื่องแล้ว จะซิงค์เมื่อเน็ตมา)');
             }
+          } finally {
+            isCloudPushing = false;
           }
         }
       }
@@ -170,7 +186,7 @@ function persistState(triggerSync = true, syncAllDivisions = false) {
           // ignore
         }
       }
-    }, 450);
+    }, 350);
   }
 }
 
@@ -268,6 +284,7 @@ async function init() {
         state.tournamentName = cloud.tournamentName;
         state.updatedAt = cloud.updatedAt;
         state.divisions = cloud.divisions;
+        cloudRowTimestamps = { ...(cloud.rowUpdatedMap || {}) };
         if (!state.divisions.some((d) => d.id === prevActive)) {
           state.activeDivisionId = state.divisions[0].id;
         }
@@ -281,6 +298,7 @@ async function init() {
       supabaseOnline = false;
       console.warn('Supabase init fetch skipped:', err.message);
     }
+    startOrganizerCloudPoll();
   }
 
   const firstDiv = getActiveDivision();
@@ -314,6 +332,56 @@ async function init() {
   bindGlobalEvents();
   updateAdminPinButton();
   renderAll();
+}
+
+function startOrganizerCloudPoll() {
+  if (organizerPollTimer) clearInterval(organizerPollTimer);
+  organizerPollTimer = setInterval(async () => {
+    if (!isSupabaseConfigured(syncCfg) || isCloudPushing || hasUnsyncedLocalEdits) return;
+    if (Date.now() - lastLocalEditAt < 2500) return;
+    // Skip re-render while user is actively typing in an input or modal is open
+    const activeEl = document.activeElement;
+    const isTyping = activeEl && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName);
+    const modalOpen = document.getElementById('modal-backdrop')?.classList.contains('open');
+    if (isTyping || modalOpen) return;
+
+    try {
+      const cloud = await fetchFromSupabase(syncCfg);
+      if (!cloud.exists || !cloud.divisions.length) return;
+      const newMap = cloud.rowUpdatedMap || {};
+      let changed =
+        cloud.tournamentName !== state.tournamentName ||
+        cloud.divisions.length !== state.divisions.length;
+
+      if (!changed) {
+        for (const d of cloud.divisions) {
+          if (newMap[d.id] && newMap[d.id] !== cloudRowTimestamps[d.id]) {
+            changed = true;
+            break;
+          }
+        }
+      }
+
+      if (changed) {
+        const prevActive = state.activeDivisionId;
+        state.tournamentName = cloud.tournamentName;
+        state.updatedAt = cloud.updatedAt;
+        state.divisions = cloud.divisions;
+        cloudRowTimestamps = { ...newMap };
+        if (!state.divisions.some((d) => d.id === prevActive)) {
+          state.activeDivisionId = state.divisions[0].id;
+        }
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        } catch {
+          // ignore
+        }
+        renderAll();
+      }
+    } catch {
+      // silent retry next cycle
+    }
+  }, 5000);
 }
 
 function bindGlobalEvents() {
@@ -411,7 +479,19 @@ function renderMain() {
     : getRoundMaxSpread(div.rules, div.rounds.length + 1);
 
   const main = document.getElementById('main-content');
+  const showPinLockBanner = isSupabaseConfigured(syncCfg) && !adminPin;
   main.innerHTML = `
+    ${
+      showPinLockBanner
+        ? `<div class="alert alert-warning" style="border-width:2px;">
+            <div>
+              <strong>🔒 ยังไม่ได้ปลดล็อกโหมดกรรมการ (ข้อมูลที่แก้จะยังไม่ซิงค์ไปเครื่องอื่น):</strong>
+              กดปุ่มปลดล็อกและใส่รหัส PIN กรรมการเพื่อเปิดระบบบันทึกอัตโนมัติขึ้น Cloud ทุกเครื่องค่ะ
+            </div>
+            <button class="btn btn-accent btn-sm" id="btn-banner-unlock-pin" type="button">ปลดล็อกโหมดกรรมการ (PIN)</button>
+          </div>`
+        : ''
+    }
     <!-- KPI Strip -->
     <section class="kpi-grid" aria-label="สรุปสถานะรุ่นแข่งขัน">
       <div class="kpi-card">
@@ -462,6 +542,8 @@ function renderMain() {
 
     <div id="tab-panel"></div>
   `;
+
+  document.getElementById('btn-banner-unlock-pin')?.addEventListener('click', openAdminPinModal);
 
   main.querySelectorAll('[data-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -2552,6 +2634,7 @@ function openAdminPinModal() {
     updateAdminPinButton();
     updateSyncStatusLabel();
     closeModal();
+    renderAll();
     showToast('ล็อกโหมดกรรมการแล้วค่ะ', 'info');
   });
 
@@ -2567,15 +2650,24 @@ function openAdminPinModal() {
       updateAdminPinButton();
       updateSyncStatusLabel();
       closeModal();
-      showToast('ปลดล็อกโหมดกรรมการสำเร็จ! เปิด Auto-Save ขึ้น Cloud แล้วค่ะ', 'success');
-      // If cloud is empty, push initial divisions so new devices see them immediately
+      renderAll();
+      showToast('ปลดล็อกโหมดกรรมการสำเร็จ! กำลังซิงค์ข้อมูลกับ Cloud...', 'success');
+      // Smart sync: if local has unsynced edits OR cloud is empty OR local has teams while cloud doesn't -> push immediately!
       try {
         const cloud = await fetchFromSupabase(syncCfg);
-        if (!cloud.exists) {
+        const localTeamCount = state.divisions.reduce((sum, d) => sum + (d.teams?.length || 0), 0);
+        if (hasUnsyncedLocalEdits || !cloud.exists || (localTeamCount > 0 && cloud.divisions.every((d) => !(d.teams?.length)))) {
           persistState(true, true);
+        } else if (cloud.exists && cloud.divisions.length > 0) {
+          state.tournamentName = cloud.tournamentName;
+          state.updatedAt = cloud.updatedAt;
+          state.divisions = cloud.divisions;
+          cloudRowTimestamps = { ...(cloud.rowUpdatedMap || {}) };
+          persistState(false);
+          renderAll();
         }
       } catch {
-        // ignore
+        persistState(true, true);
       }
     } catch (err) {
       showToast(err.message, 'error');

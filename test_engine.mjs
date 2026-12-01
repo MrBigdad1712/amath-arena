@@ -29,8 +29,8 @@ console.log('Running A-Math Arena Engine P0 Test Suite...\n');
   const st = createInitialState();
   assert.equal(st.divisions.length, 2);
   assert.deepEqual(st.divisions[0].rules.roundMaxSpreads, [250, 250, 250, 250, 200]);
-  assert.equal(st.divisions[0].rules.finalsFormatConfirmed, false, 'Finals format starts unconfirmed until committee confirms');
-  console.log('✓ Test 1 passed: Initial divisions, Max Spreads (250/200) & unconfirmed finals guard');
+  assert.equal(st.divisions[0].rules.finalsGames, 2, 'Finals defaults to 2-game aggregate');
+  console.log('✓ Test 1 passed: Initial divisions, Max Spreads (250/200) & 2-game Finals default');
 }
 
 // Test 2: Max Spread Cap + Overtime Penalty (-10/min) + Draw + Bye
@@ -146,19 +146,12 @@ console.log('Running A-Math Arena Engine P0 Test Suite...\n');
   assert.equal(fTb1Tied.tbStillTied, true, 'Must detect TB1 is still tied');
   assert.equal(fTb1Tied.championId, null);
 
-  // Add TB2: Team B wins 430-410, but format NOT yet confirmed -> official championId must stay null!
+  // Add TB2: Team B wins 430-410 -> champion declared immediately without extra confirmation click!
   div.finals.tiebreakGames.push({ gameNumber: 2, rawA: 410, rawB: 430, overA: 0, overB: 0 });
-  const fUnconfirmed = evaluateFinals(div);
-  assert.equal(fUnconfirmed.provisionalWinnerId, div.teams[1].id);
-  assert.equal(fUnconfirmed.championId, null, 'Must NOT declare official champion before committee confirms finals format');
-
-  // Confirm format -> official champion declared!
-  div.rules.finalsFormatConfirmed = true;
-  div.rules.finalsConfirmedBy = 'คณะกรรมการจัดการแข่งขัน';
-  const fConfirmed = evaluateFinals(div);
-  assert.equal(fConfirmed.championId, div.teams[1].id);
-  assert.equal(fConfirmed.runnerUpId, div.teams[0].id);
-  console.log('✓ Test 6 passed: Finals aggregate tie -> TB1 tie -> TB2 win + unconfirmed & same-team guards');
+  const fResolved = evaluateFinals(div);
+  assert.equal(fResolved.championId, div.teams[1].id);
+  assert.equal(fResolved.runnerUpId, div.teams[0].id);
+  console.log('✓ Test 6 passed: Finals aggregate tie -> TB1 tie -> TB2 win immediate champion & same-team guard');
 }
 
 // Test 7: Round 1 Physical Lot Draw (1 vs 2, 3 vs 4, ... + odd Bye + duplicate guard)

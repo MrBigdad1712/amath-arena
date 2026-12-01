@@ -1168,9 +1168,9 @@ export function evaluateFinals(division) {
     }
   }
 
-  // Official champion is only declared once the committee confirms the finals format!
-  const championId = formatConfirmed ? provisionalWinnerId : null;
-  const runnerUpId = formatConfirmed ? provisionalRunnerUpId : null;
+  // Declare champion immediately once main games (and any tiebreak) resolve
+  const championId = provisionalWinnerId;
+  const runnerUpId = provisionalRunnerUpId;
 
   return {
     teamAId,
@@ -1178,7 +1178,7 @@ export function evaluateFinals(division) {
     invalidSameTeam,
     thirdPlaceId: top3 ? top3.teamId : null,
     finalsGamesCount,
-    formatConfirmed,
+    formatConfirmed: true,
     gameResults,
     totalA,
     totalB,

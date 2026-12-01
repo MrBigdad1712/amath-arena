@@ -5,7 +5,7 @@
 // 3. GitHub Gist Cloud Sync (fallback)
 // 4. Zero-config Instant Snapshot URL (offline/quick share)
 
-import { CLOUD_CONFIG } from './config.js?v=20261201b';
+import { CLOUD_CONFIG } from './config.js?v=20261201c';
 
 const SYNC_CONFIG_KEY = 'amath_sync_config_v2';
 const ADMIN_PIN_KEY = 'amath_admin_pin_saved_v1';
@@ -177,6 +177,78 @@ export async function changeSupabasePin(cfg, oldPin, newPin) {
     if (txt.includes('INVALID_PIN')) throw new Error('รหัส PIN เดิมไม่ถูกต้องค่ะ');
     if (txt.includes('PIN_TOO_SHORT')) throw new Error('รหัส PIN ใหม่ต้องมีอย่างน้อย 4 ตัวอักษรค่ะ');
     throw new Error(`เปลี่ยน PIN ไม่สำเร็จ (${res.status})`);
+  }
+  return true;
+}
+
+export async function listSupabaseTournaments(cfg) {
+  const res = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/list_amath_tournaments`, {
+    method: 'POST',
+    headers: sbHeaders(cfg),
+    body: JSON.stringify({}),
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`ดึงรายการเซฟจาก Supabase ไม่สำเร็จ (${res.status}): ${txt.slice(0, 120)}`);
+  }
+  return await res.json();
+}
+
+export async function createSupabaseTournament(cfg, pin, { newTid, newName, cloneDivisions = false }) {
+  const res = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/create_amath_tournament`, {
+    method: 'POST',
+    headers: sbHeaders(cfg),
+    body: JSON.stringify({
+      p_source_tid: cfg.tournamentId || 'default',
+      p_pin: String(pin || ''),
+      p_new_tid: String(newTid || '').trim().toLowerCase(),
+      p_new_name: String(newName || '').trim(),
+      p_clone_divisions: Boolean(cloneDivisions),
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    if (txt.includes('INVALID_PIN')) throw new Error('INVALID_PIN');
+    if (txt.includes('TOURNAMENT_EXISTS')) throw new Error('รหัสเซฟนี้มีอยู่แล้ว กรุณาใช้รหัสอื่นค่ะ');
+    if (txt.includes('INVALID_TID')) throw new Error('รหัสเซฟต้องเป็นภาษาอังกฤษ/ตัวเลข (a-z, 0-9, -, _) อย่างน้อย 2 ตัวอักษรค่ะ');
+    throw new Error(`สร้างเซฟใหม่ไม่สำเร็จ (${res.status}): ${txt.slice(0, 120)}`);
+  }
+  return await res.json();
+}
+
+export async function renameSupabaseTournament(cfg, pin, targetTid, newName) {
+  const res = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/rename_amath_tournament`, {
+    method: 'POST',
+    headers: sbHeaders(cfg),
+    body: JSON.stringify({
+      p_target_tid: targetTid,
+      p_pin: String(pin || ''),
+      p_new_name: String(newName || '').trim(),
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    if (txt.includes('INVALID_PIN')) throw new Error('INVALID_PIN');
+    throw new Error(`เปลี่ยนชื่อเซฟไม่สำเร็จ (${res.status})`);
+  }
+  return true;
+}
+
+export async function deleteSupabaseTournament(cfg, pin, targetTid) {
+  const res = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/delete_amath_tournament`, {
+    method: 'POST',
+    headers: sbHeaders(cfg),
+    body: JSON.stringify({
+      p_target_tid: targetTid,
+      p_pin: String(pin || ''),
+      }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    if (txt.includes('INVALID_PIN')) throw new Error('INVALID_PIN');
+    if (txt.includes('CANNOT_DELETE_DEFAULT')) throw new Error('ไม่สามารถลบเซฟหลัก (default) ได้ค่ะ');
+    throw new Error(`ลบเซฟไม่สำเร็จ (${res.status})`);
   }
   return true;
 }

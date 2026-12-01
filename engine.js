@@ -637,6 +637,89 @@ export function generateRoundRobinSchedule(division) {
 }
 
 /**
+ * Generate Round 1 Manual Physical Lot Draw pairings:
+ * Each team has drawNumber 1..N (from physical draw on tournament day) ->
+ * Board 1: #1 vs #2, Board 2: #3 vs #4, ... (Odd last #N gets BYE)
+ */
+export function generateManualDrawPairings(division, orderedTeamIds = null) {
+  const n = division.teams.length;
+  if (n < 2) {
+    throw new Error('ต้องมีผู้เข้าแข่งขันอย่างน้อย 2 ทีมก่อนเริ่มประกบคู่');
+  }
+
+  let orderedTeams;
+  if (Array.isArray(orderedTeamIds) && orderedTeamIds.length > 0) {
+    if (orderedTeamIds.length !== n) {
+      throw new Error(`จำนวนหมายเลขจับฉลากไม่ครบ (มี ${orderedTeamIds.length} จาก ${n} ทีม)`);
+    }
+    const teamMap = new Map(division.teams.map((t) => [t.id, t]));
+    const seen = new Set();
+    orderedTeams = orderedTeamIds.map((id, idx) => {
+      if (seen.has(id)) throw new Error(`พบทีมซ้ำในลำดับจับฉลากหมายเลข ${idx + 1}`);
+      const t = teamMap.get(id);
+      if (!t) throw new Error(`ไม่พบข้อมูลทีมในลำดับจับฉลากหมายเลข ${idx + 1}`);
+      seen.add(id);
+      return { team: t, drawNumber: idx + 1 };
+    });
+  } else {
+    const seenNums = new Set();
+    const entries = [];
+    for (const t of division.teams) {
+      const num = Number(t.drawNumber);
+      if (!Number.isInteger(num) || num < 1 || num > n) {
+        throw new Error(`ทีม "${t.name}" ยังไม่ได้กำหนดหมายเลขจับฉลากที่ถูกต้อง (ต้องเป็น 1–${n})`);
+      }
+      if (seenNums.has(num)) {
+        throw new Error(`พบหมายเลขจับฉลากซ้ำกัน: หมายเลข ${num}`);
+      }
+      seenNums.add(num);
+      entries.push({ team: t, drawNumber: num });
+    }
+    entries.sort((a, b) => a.drawNumber - b.drawNumber);
+    orderedTeams = entries;
+  }
+
+  const matches = [];
+  let table = 1;
+  for (let i = 0; i + 1 < orderedTeams.length; i += 2) {
+    matches.push({
+      id: createId('m'),
+      table: table++,
+      teamAId: orderedTeams[i].team.id,
+      teamBId: orderedTeams[i + 1].team.id,
+      drawA: orderedTeams[i].drawNumber,
+      drawB: orderedTeams[i + 1].drawNumber,
+      rawA: null,
+      rawB: null,
+      overA: 0,
+      overB: 0,
+      isBye: false,
+      isRematch: false,
+    });
+  }
+
+  if (orderedTeams.length % 2 === 1) {
+    const byeEntry = orderedTeams[orderedTeams.length - 1];
+    matches.push({
+      id: createId('m'),
+      table: table++,
+      teamAId: byeEntry.team.id,
+      teamBId: null,
+      drawA: byeEntry.drawNumber,
+      drawB: null,
+      rawA: null,
+      rawB: null,
+      overA: 0,
+      overB: 0,
+      isBye: true,
+      isRematch: false,
+    });
+  }
+
+  return matches;
+}
+
+/**
  * Generate the next round for a division
  */
 export function generateNextRound(division, modeOverride = null) {
@@ -648,7 +731,9 @@ export function generateNextRound(division, modeOverride = null) {
   const mode = modeOverride || (nextRoundNum === 1 ? 'random' : division.rules.pairingMode || 'koth');
 
   let matches;
-  if (mode === 'random') {
+  if (mode === 'manual_draw') {
+    matches = generateManualDrawPairings(division);
+  } else if (mode === 'random') {
     matches = generateRandomPairings(division);
   } else if (mode === 'swiss') {
     matches = generateSwissPairings(division, nextRoundNum);

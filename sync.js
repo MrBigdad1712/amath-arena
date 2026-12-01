@@ -1,24 +1,183 @@
-// Live Sync & Sharing Module
-// Supports:
-// 1. Local LAN Node.js Server (/api/state) — auto-detected when running start-server.bat
-// 2. GitHub Gist Cloud Sync (Public read for viewers on 4G/5G, Token stays ONLY in organizer's own browser localStorage!)
-// 3. Zero-config Instant Snapshot URL (Compressed state in URL hash for offline/quick share)
+// Live Cloud Sync & Sharing Module
+// Priority order:
+// 1. Supabase PostgreSQL Cloud (BEST — per-division rows so Primary & Secondary organizers never overwrite each other, server-side PIN verification, real-time multi-device sync!)
+// 2. Local LAN Node.js Server (/api/state)
+// 3. GitHub Gist Cloud Sync (fallback)
+// 4. Zero-config Instant Snapshot URL (offline/quick share)
 
-const SYNC_CONFIG_KEY = 'amath_sync_config_v1';
+import { CLOUD_CONFIG } from './config.js';
+
+const SYNC_CONFIG_KEY = 'amath_sync_config_v2';
+const ADMIN_PIN_SESSION_KEY = 'amath_admin_pin_session';
 
 export function loadSyncConfig() {
+  let saved = {};
   try {
     const raw = localStorage.getItem(SYNC_CONFIG_KEY);
-    return raw ? JSON.parse(raw) : { mode: 'auto', gistId: '', gistOwner: '', githubToken: '' };
+    if (raw) saved = JSON.parse(raw);
   } catch {
-    return { mode: 'auto', gistId: '', gistOwner: '', githubToken: '' };
+    saved = {};
   }
+  return {
+    supabaseUrl: (saved.supabaseUrl || CLOUD_CONFIG.supabaseUrl || '').replace(/\/+$/, ''),
+    supabaseAnonKey: (saved.supabaseAnonKey || CLOUD_CONFIG.supabaseAnonKey || '').trim(),
+    tournamentId: (saved.tournamentId || CLOUD_CONFIG.tournamentId || 'default').trim(),
+    gistId: saved.gistId || '',
+    gistOwner: saved.gistOwner || '',
+    githubToken: saved.githubToken || '',
+  };
 }
 
 export function saveSyncConfig(cfg) {
   localStorage.setItem(SYNC_CONFIG_KEY, JSON.stringify(cfg));
 }
 
+export function getSessionAdminPin() {
+  try {
+    return sessionStorage.getItem(ADMIN_PIN_SESSION_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSessionAdminPin(pin) {
+  try {
+    if (pin) sessionStorage.setItem(ADMIN_PIN_SESSION_KEY, pin);
+    else sessionStorage.removeItem(ADMIN_PIN_SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function isSupabaseConfigured(cfg) {
+  return Boolean(cfg && cfg.supabaseUrl && cfg.supabaseAnonKey);
+}
+
+/* ============================================================
+   SUPABASE CLOUD ENGINE (REST + SECURE PIN RPCs)
+   ============================================================ */
+function sbHeaders(cfg, extra = {}) {
+  const key = cfg.supabaseAnonKey || '';
+  const h = {
+    apikey: key,
+    'Content-Type': 'application/json',
+    ...extra,
+  };
+  if (key.startsWith('eyJ')) {
+    h.Authorization = `Bearer ${key}`;
+  }
+  return h;
+}
+
+export async function verifySupabasePin(cfg, pin) {
+  const res = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/verify_amath_pin`, {
+    method: 'POST',
+    headers: sbHeaders(cfg),
+    body: JSON.stringify({
+      p_tournament_id: cfg.tournamentId || 'default',
+      p_pin: String(pin || ''),
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`เชื่อมต่อ Supabase ไม่สำเร็จ (${res.status}): ${txt.slice(0, 120)}`);
+  }
+  return Boolean(await res.json());
+}
+
+export async function fetchFromSupabase(cfg) {
+  const tid = encodeURIComponent(cfg.tournamentId || 'default');
+  const [metaRes, divRes] = await Promise.all([
+    fetch(`${cfg.supabaseUrl}/rest/v1/amath_tournaments?id=eq.${tid}&select=id,name,updated_at`, {
+      headers: sbHeaders(cfg),
+      cache: 'no-store',
+    }),
+    fetch(`${cfg.supabaseUrl}/rest/v1/amath_divisions?tournament_id=eq.${tid}&select=id,sort_order,data,updated_at&order=sort_order.asc,id.asc`, {
+      headers: sbHeaders(cfg),
+      cache: 'no-store',
+    }),
+  ]);
+
+  if (!metaRes.ok || !divRes.ok) {
+    throw new Error(`ดึงข้อมูลจาก Supabase ไม่สำเร็จ (${metaRes.status}/${divRes.status})`);
+  }
+
+  const metas = await metaRes.json();
+  const rows = await divRes.json();
+  const meta = metas[0] || null;
+
+  return {
+    exists: rows.length > 0,
+    tournamentName: meta?.name || 'การแข่งขัน A-Math (ต่อสมการคณิตศาสตร์)',
+    updatedAt: meta?.updated_at || (rows[0]?.updated_at || new Date().toISOString()),
+    divisions: rows.map((r) => r.data).filter(Boolean),
+  };
+}
+
+export async function upsertDivisionToSupabase(cfg, pin, division, sortOrder, tournamentName = null) {
+  const res = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/upsert_amath_division`, {
+    method: 'POST',
+    headers: sbHeaders(cfg),
+    body: JSON.stringify({
+      p_tournament_id: cfg.tournamentId || 'default',
+      p_pin: String(pin || ''),
+      p_division_id: division.id,
+      p_sort_order: sortOrder,
+      p_data: division,
+      p_tournament_name: tournamentName,
+    }),
+  });
+
+  if (!res.ok) {
+    const txt = await res.text();
+    if (txt.includes('INVALID_PIN')) {
+      throw new Error('INVALID_PIN');
+    }
+    throw new Error(`บันทึกขึ้น Supabase ไม่สำเร็จ (${res.status}): ${txt.slice(0, 120)}`);
+  }
+  return await res.json();
+}
+
+export async function deleteDivisionFromSupabase(cfg, pin, divisionId) {
+  const res = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/delete_amath_division`, {
+    method: 'POST',
+    headers: sbHeaders(cfg),
+    body: JSON.stringify({
+      p_tournament_id: cfg.tournamentId || 'default',
+      p_pin: String(pin || ''),
+      p_division_id: divisionId,
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    if (txt.includes('INVALID_PIN')) throw new Error('INVALID_PIN');
+    throw new Error(`ลบรุ่นบน Supabase ไม่สำเร็จ (${res.status})`);
+  }
+  return true;
+}
+
+export async function changeSupabasePin(cfg, oldPin, newPin) {
+  const res = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/change_amath_pin`, {
+    method: 'POST',
+    headers: sbHeaders(cfg),
+    body: JSON.stringify({
+      p_tournament_id: cfg.tournamentId || 'default',
+      p_old_pin: String(oldPin || ''),
+      p_new_pin: String(newPin || ''),
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    if (txt.includes('INVALID_PIN')) throw new Error('รหัส PIN เดิมไม่ถูกต้องค่ะ');
+    if (txt.includes('PIN_TOO_SHORT')) throw new Error('รหัส PIN ใหม่ต้องมีอย่างน้อย 4 ตัวอักษรค่ะ');
+    throw new Error(`เปลี่ยน PIN ไม่สำเร็จ (${res.status})`);
+  }
+  return true;
+}
+
+/* ============================================================
+   LOCAL LAN SERVER (OPTIONAL)
+   ============================================================ */
 export async function detectLocalServer() {
   if (location.protocol === 'file:') return false;
   try {
@@ -47,10 +206,9 @@ export async function fetchFromLocalServer() {
   return await res.json();
 }
 
-/**
- * Push state to a public GitHub Gist (creates one if gistId is empty).
- * Viewers read the public Gist via raw/API with ZERO token required.
- */
+/* ============================================================
+   GITHUB GIST FALLBACK
+   ============================================================ */
 export async function pushToGitHubGist(state, cfg) {
   const token = (cfg.githubToken || '').trim();
   if (!token) throw new Error('กรุณาใส่ GitHub Token (สิทธิ์ gist) ในหน้าตั้งค่า Live Sync ก่อนค่ะ');
@@ -59,9 +217,7 @@ export async function pushToGitHubGist(state, cfg) {
     description: `A-Math Arena Live Scoreboard — ${state.tournamentName}`,
     public: true,
     files: {
-      'amath-live.json': {
-        content: JSON.stringify(state),
-      },
+      'amath-live.json': { content: JSON.stringify(state) },
     },
   };
 
@@ -95,18 +251,14 @@ export async function pushToGitHubGist(state, cfg) {
   return updatedCfg;
 }
 
-/**
- * Fetch live state from a public GitHub Gist (no auth needed for viewers!)
- */
 export async function fetchFromGitHubGist(gistId, owner = '') {
-  // Prefer raw URL (no API rate limits) if owner is provided; fallback to API
   if (owner) {
     try {
       const rawUrl = `https://gist.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(gistId)}/raw/amath-live.json?t=${Date.now()}`;
       const res = await fetch(rawUrl, { cache: 'no-store' });
       if (res.ok) return await res.json();
     } catch {
-      // fallback below
+      // fallback
     }
   }
   const apiRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}?t=${Date.now()}`, {
@@ -119,9 +271,9 @@ export async function fetchFromGitHubGist(gistId, owner = '') {
   return JSON.parse(file.content);
 }
 
-/**
- * Compact state for instant URL snapshot sharing (no server needed)
- */
+/* ============================================================
+   SNAPSHOT URL FALLBACK
+   ============================================================ */
 export async function encodeSnapshot(state) {
   const json = JSON.stringify(state);
   const bytes = new TextEncoder().encode(json);
@@ -166,13 +318,16 @@ function fromBase64Url(str) {
   return out;
 }
 
-export function buildViewerUrl({ mode, gistId, gistOwner, divisionId, snapshotToken, customOrigin }) {
+export function buildViewerUrl({ mode, gistId, gistOwner, divisionId, snapshotToken, customOrigin, tournamentId }) {
   const base = customOrigin || `${location.origin}${location.pathname}`;
   const url = new URL(base);
   url.searchParams.set('view', 'live');
   if (divisionId) url.searchParams.set('div', divisionId);
 
-  if (mode === 'gist' && gistId) {
+  if (mode === 'supabase') {
+    url.searchParams.set('source', 'supabase');
+    if (tournamentId && tournamentId !== 'default') url.searchParams.set('tid', tournamentId);
+  } else if (mode === 'gist' && gistId) {
     url.searchParams.set('gist', gistId);
     if (gistOwner) url.searchParams.set('owner', gistOwner);
   } else if (mode === 'local') {

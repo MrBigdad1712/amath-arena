@@ -159,4 +159,37 @@ console.log('Running A-Math Arena Engine P0 Test Suite...\n');
   console.log('✓ Test 6 passed: Finals aggregate tie -> TB1 tie -> TB2 win + unconfirmed & same-team guards');
 }
 
-console.log('\nAll 6 P0 A-Math Engine tests passed 100%!');
+// Test 7: Round 1 Physical Lot Draw (1 vs 2, 3 vs 4, ... + odd Bye + duplicate guard)
+{
+  const st = createInitialState();
+  const div = st.divisions[0];
+  div.teams = makeTestTeams(5, 'P');
+  // Assign draw numbers out of order: Team 5 -> #1, Team 2 -> #2, Team 4 -> #3, Team 1 -> #4, Team 3 -> #5 (BYE)
+  div.teams[4].drawNumber = 1;
+  div.teams[1].drawNumber = 2;
+  div.teams[3].drawNumber = 3;
+  div.teams[0].drawNumber = 4;
+  div.teams[2].drawNumber = 5;
+
+  const r1 = generateNextRound(div, 'manual_draw');
+  assert.equal(r1.mode, 'manual_draw');
+  assert.equal(r1.matches.length, 3);
+  assert.equal(r1.matches[0].table, 1);
+  assert.equal(r1.matches[0].teamAId, div.teams[4].id);
+  assert.equal(r1.matches[0].teamBId, div.teams[1].id);
+  assert.equal(r1.matches[0].drawA, 1);
+  assert.equal(r1.matches[0].drawB, 2);
+  assert.equal(r1.matches[1].table, 2);
+  assert.equal(r1.matches[1].teamAId, div.teams[3].id);
+  assert.equal(r1.matches[1].teamBId, div.teams[0].id);
+  assert.equal(r1.matches[2].isBye, true);
+  assert.equal(r1.matches[2].teamAId, div.teams[2].id);
+  assert.equal(r1.matches[2].drawA, 5);
+
+  // Duplicate drawNumber must throw
+  div.teams[2].drawNumber = 1;
+  assert.throws(() => generateNextRound(div, 'manual_draw'), /ซ้ำ/);
+  console.log('✓ Test 7 passed: Round 1 physical lot draw (1-2, 3-4, odd Bye & duplicate guard)');
+}
+
+console.log('\nAll 7 A-Math Engine tests passed 100%!');

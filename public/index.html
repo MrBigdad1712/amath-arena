@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A-Math Arena — ระบบจัดการแข่งขันและประกบคู่เอแม็ท</title>
-  <link rel="stylesheet" href="./styles.css?v=20261201b" />
+  <link rel="stylesheet" href="./styles.css?v=20261201c" />
 </head>
 <body>
   <!-- Organizer App Root -->
@@ -21,6 +21,10 @@
           </div>
         </div>
         <div class="topbar-actions" id="organizer-actions">
+          <button class="btn btn-ghost-light btn-sm" id="btn-open-saves" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            <span id="btn-saves-label">เซฟ / งานแข่ง</span>
+          </button>
           <button class="btn btn-ghost-light btn-sm" id="btn-admin-pin" type="button" style="display:none;">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             <span id="btn-admin-pin-label">เข้าสู่โหมดกรรมการ</span>
@@ -83,6 +87,6 @@
   <!-- Toasts -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=20261201b"></script>
+  <script type="module" src="./app.js?v=20261201c"></script>
 </body>
 </html>

@@ -9,7 +9,7 @@ import {
   generateNextRound,
   generateRoundRobinSchedule,
   getRoundMaxSpread,
-} from './engine.js';
+} from './engine.js?v=20261201c';
 import { renderQRSvg } from './qr.js';
 import {
   parseTeamsText,
@@ -28,6 +28,10 @@ import {
   upsertDivisionToSupabase,
   deleteDivisionFromSupabase,
   changeSupabasePin,
+  listSupabaseTournaments,
+  createSupabaseTournament,
+  renameSupabaseTournament,
+  deleteSupabaseTournament,
   detectLocalServer,
   pushToLocalServer,
   fetchFromLocalServer,
@@ -36,7 +40,7 @@ import {
   encodeSnapshot,
   decodeSnapshot,
   buildViewerUrl,
-} from './sync.js?v=20261201b';
+} from './sync.js?v=20261201c';
 
 const STORAGE_KEY = 'amath_arena_state_v1';
 
@@ -44,6 +48,7 @@ const STORAGE_KEY = 'amath_arena_state_v1';
 let state = loadState();
 let activeTab = 'rounds'; // 'teams' | 'rounds' | 'standings' | 'finals' | 'settings'
 let selectedRoundNumber = 1;
+let r1DrawEntryMode = 'by_team'; // 'by_team' | 'by_slot'
 let standingsSearch = '';
 let localServerOnline = false;
 let localServerInfo = null;
@@ -220,9 +225,10 @@ function updateSyncStatusLabel(customText = null) {
     minute: '2-digit',
   });
   if (isSupabaseConfigured(syncCfg)) {
+    const slotTag = syncCfg.tournamentId && syncCfg.tournamentId !== 'default' ? ` [เซฟ: ${syncCfg.tournamentId}]` : ' [เซฟหลัก]';
     el.textContent = adminPin
-      ? `ฐานข้อมูลกลาง Supabase (Auto-Save) • อัปเดต ${timeStr}`
-      : `ฐานข้อมูลกลาง Supabase (อ่านอย่างเดียว — ใส่ PIN เพื่อซิงค์) • ${timeStr}`;
+      ? `Supabase Cloud${slotTag} (Auto-Save) • อัปเดต ${timeStr}`
+      : `Supabase Cloud${slotTag} (อ่านอย่างเดียว — ใส่ PIN เพื่อซิงค์) • ${timeStr}`;
   } else if (localServerOnline) {
     el.textContent = `โหมด LAN Live Server • อัปเดต ${timeStr}`;
   } else if (syncCfg.gistId) {
@@ -255,6 +261,7 @@ function ensureSelectedRound(div) {
 }
 
 function modeLabel(mode) {
+  if (mode === 'manual_draw') return 'จับฉลากหน้างาน (1-2, 3-4...)';
   if (mode === 'random') return 'สุ่มจับคู่ (Random)';
   if (mode === 'koth') return 'King of the Hill (KOTH)';
   if (mode === 'swiss') return 'Swiss (เลี่ยงเจอซ้ำ)';
@@ -274,6 +281,12 @@ async function init() {
   }
 
   // Organizer Mode
+  const tidParam = params.get('tid');
+  if (tidParam && tidParam.trim() && tidParam.trim() !== syncCfg.tournamentId) {
+    syncCfg = { ...syncCfg, tournamentId: tidParam.trim() };
+    saveSyncConfig(syncCfg);
+  }
+
   // 1. Load latest state from Supabase Cloud if configured (survives refresh & switching devices!)
   if (isSupabaseConfigured(syncCfg)) {
     try {
@@ -385,6 +398,7 @@ function startOrganizerCloudPoll() {
 }
 
 function bindGlobalEvents() {
+  document.getElementById('btn-open-saves')?.addEventListener('click', openSaveSlotsModal);
   document.getElementById('btn-admin-pin')?.addEventListener('click', openAdminPinModal);
   document.getElementById('btn-open-clock').addEventListener('click', openClockModal);
   document.getElementById('btn-open-projector').addEventListener('click', openProjector);
@@ -643,7 +657,10 @@ function renderTeamsTab(panel, div) {
                     .map(
                       (t) => `
                   <tr>
-                    <td class="mono"><strong>${esc(t.code)}</strong></td>
+                    <td class="mono">
+                      <strong>${esc(t.code)}</strong>
+                      ${Number.isInteger(Number(t.drawNumber)) && Number(t.drawNumber) > 0 ? `<div style="margin-top:2px;"><span class="badge badge-blue" style="font-size:11px;">ฉลาก #${Number(t.drawNumber)}</span></div>` : ''}
+                    </td>
                     <td><strong>${esc(t.name)}</strong></td>
                     <td>${esc(t.school || '-')}</td>
                     <td style="font-size:13px;color:var(--color-text-muted);">${esc((t.members || []).join(' , ') || '-')}</td>
@@ -719,6 +736,140 @@ function renderTeamsTab(panel, div) {
 /* ============================================================
    TAB 2: ROUNDS, PAIRINGS & SCORE ENTRY
    ============================================================ */
+function analyzeRound1Draw(div) {
+  const n = div.teams.length;
+  const byNumber = new Map();
+  const outOfRange = [];
+
+  for (const t of div.teams) {
+    if (t.drawNumber === null || t.drawNumber === undefined || t.drawNumber === '') continue;
+    const num = Number(t.drawNumber);
+    if (!Number.isInteger(num) || num < 1 || num > n) {
+      outOfRange.push(t);
+      continue;
+    }
+    if (!byNumber.has(num)) byNumber.set(num, []);
+    byNumber.get(num).push(t);
+  }
+
+  const duplicates = [];
+  const missingNumbers = [];
+  let assignedValidCount = 0;
+
+  for (let i = 1; i <= n; i++) {
+    const arr = byNumber.get(i) || [];
+    if (arr.length === 0) missingNumbers.push(i);
+    else if (arr.length === 1) assignedValidCount++;
+    else duplicates.push(i);
+  }
+
+  const isComplete =
+    n >= 2 &&
+    assignedValidCount === n &&
+    duplicates.length === 0 &&
+    outOfRange.length === 0 &&
+    missingNumbers.length === 0;
+
+  return { n, byNumber, duplicates, outOfRange, missingNumbers, assignedValidCount, isComplete };
+}
+
+function formatDrawBoardTag(num, totalTeams) {
+  if (!Number.isInteger(num) || num < 1 || num > totalTeams) return '<span style="color:var(--color-text-muted);font-size:12px;">-</span>';
+  const table = Math.ceil(num / 2);
+  if (totalTeams % 2 === 1 && num === totalTeams) {
+    return `<span class="badge badge-blue">โต๊ะ ${table} (BYE)</span>`;
+  }
+  const role = num % 2 === 1 ? 'เริ่มก่อน (1st)' : 'เริ่มหลัง (2nd)';
+  return `<span class="badge badge-gray">โต๊ะ ${table} • ${role}</span>`;
+}
+
+function renderRound1DrawStatusHtml(drawInfo) {
+  const { n, duplicates, outOfRange, missingNumbers, assignedValidCount, isComplete } = drawInfo;
+  if (isComplete) {
+    return `
+      <div class="alert alert-success" style="margin-bottom:12px;">
+        <div><strong>กำหนดหมายเลขจับฉลากครบทั้ง ${n} ทีมแล้ว!</strong> พร้อมประกบคู่ 1 เจอ 2, 3 เจอ 4${n % 2 === 1 ? ` (และหมายเลข ${n} ชนะบาย)` : ''} ทันทีค่ะ</div>
+      </div>`;
+  }
+  const parts = [];
+  if (duplicates.length > 0) {
+    parts.push(`<div style="color:var(--color-danger);font-weight:700;">⚠️ พบหมายเลขซ้ำ: ${duplicates.map((x) => `#${x}`).join(', ')} (กรุณาแก้ไขให้ไม่ซ้ำกัน)</div>`);
+  }
+  if (outOfRange.length > 0) {
+    parts.push(`<div style="color:var(--color-danger);font-weight:700;">⚠️ พบหมายเลขเกินช่วง 1–${n} ในทีม: ${outOfRange.map((t) => esc(t.name)).join(', ')}</div>`);
+  }
+  const remHtml =
+    missingNumbers.length > 0
+      ? `<div class="remaining-chips" style="margin-top:6px;">
+           <span style="font-size:12.5px;color:var(--color-text-muted);font-weight:600;">หมายเลขที่ยังว่าง (${missingNumbers.length}):</span>
+           ${missingNumbers.map((num) => `<span class="remaining-chip">#${num}</span>`).join('')}
+         </div>`
+      : '';
+
+  return `
+    <div class="alert ${duplicates.length || outOfRange.length ? 'alert-danger' : 'alert-info'}" style="margin-bottom:12px;display:block;">
+      <div style="font-weight:700;">กำหนดหมายเลขถูกต้องแล้ว ${assignedValidCount} / ${n} ทีม</div>
+      ${parts.join('')}
+      ${remHtml}
+    </div>`;
+}
+
+function renderRound1DrawPreviewHtml(drawInfo) {
+  const { n, byNumber } = drawInfo;
+  const totalBoards = Math.ceil(n / 2);
+  const rows = [];
+
+  for (let b = 1; b <= totalBoards; b++) {
+    const numA = b * 2 - 1;
+    const numB = b * 2;
+    const arrA = byNumber.get(numA) || [];
+    const arrB = byNumber.get(numB) || [];
+    const tA = arrA.length === 1 ? arrA[0] : null;
+    const tB = arrB.length === 1 ? arrB[0] : null;
+
+    if (numB > n) {
+      // Odd BYE board
+      rows.push(`
+        <div class="draw-preview-card ${tA ? 'ready' : ''}">
+          <div class="draw-preview-board">โต๊ะ ${b}</div>
+          <div>
+            <span class="badge badge-blue">#${numA}</span>
+            ${tA ? `<strong>${esc(tA.code)} ${esc(tA.name)}</strong>` : arrA.length > 1 ? `<span style="color:var(--color-danger);font-weight:700;">ซ้ำ ${arrA.length} ทีม</span>` : `<span style="color:var(--color-text-muted);">รอหมายเลข #${numA}</span>`}
+          </div>
+          <span class="badge badge-blue">BYE</span>
+          <div style="color:var(--color-text-muted);font-size:12px;">ชนะบายอัตโนมัติ</div>
+        </div>`);
+      continue;
+    }
+
+    const sameSchool =
+      tA &&
+      tB &&
+      tA.school &&
+      tB.school &&
+      tA.school.trim().toLowerCase() === tB.school.trim().toLowerCase();
+
+    rows.push(`
+      <div class="draw-preview-card ${tA && tB ? 'ready' : ''}">
+        <div class="draw-preview-board">โต๊ะ ${b}</div>
+        <div>
+          <span class="badge badge-blue">#${numA}</span>
+          ${tA ? `<strong>${esc(tA.code)} ${esc(tA.name)}</strong>` : arrA.length > 1 ? `<span style="color:var(--color-danger);font-weight:700;">ซ้ำ ${arrA.length} ทีม</span>` : `<span style="color:var(--color-text-muted);">รอหมายเลข #${numA}</span>`}
+        </div>
+        <div style="text-align:center;">
+          <span class="vs-pill" style="font-size:11px;padding:2px 7px;">VS</span>
+          ${sameSchool ? `<div style="margin-top:3px;"><span class="badge badge-gold" style="font-size:10px;">รร.เดียวกัน</span></div>` : ''}
+        </div>
+        <div>
+          <span class="badge badge-gray">#${numB}</span>
+          ${tB ? `<strong>${esc(tB.code)} ${esc(tB.name)}</strong>` : arrB.length > 1 ? `<span style="color:var(--color-danger);font-weight:700;">ซ้ำ ${arrB.length} ทีม</span>` : `<span style="color:var(--color-text-muted);">รอหมายเลข #${numB}</span>`}
+        </div>
+      </div>`);
+  }
+
+  return rows.join('');
+}
+
 function renderRoundsTab(panel, div, standings) {
   const teamMap = new Map(div.teams.map((t) => [t.id, t]));
   const currentRound = ensureSelectedRound(div);
@@ -750,32 +901,178 @@ function renderRoundsTab(panel, div, standings) {
   let roundContentHtml = '';
   if (!currentRound) {
     const isRR = div.rules.pairingMode === 'round_robin';
-    roundContentHtml = `
-      <div class="card">
-        <div class="card-body text-center" style="padding:40px 20px;">
-          <h2 style="margin:0 0 8px;">พร้อมเริ่มการแข่งขัน (${esc(div.name)})</h2>
-          <p style="color:var(--color-text-muted);max-width:560px;margin:0 auto 20px;">
-            มีทีมลงทะเบียนทั้งหมด <strong>${div.teams.length} ทีม</strong> • ระบบที่เลือก: <strong>${esc(modeLabel(div.rules.pairingMode))}</strong><br/>
-            ${
-              isRR
-                ? 'ระบบจะสร้างตารางพบกันหมดทุกเกมให้อัตโนมัติครบทุกคู่'
-                : 'เกมที่ 1 จะสุ่มจับคู่ (Random) และเกมที่ 2–5 จะประกบคู่แบบ King of the Hill (อันดับ 1 พบ 2, 3 พบ 4...)'
-            }
-          </p>
-          <div style="display:flex;justify-content:center;flex-wrap:wrap;gap:10px;">
-            ${
-              isRR
-                ? `<button class="btn btn-primary" id="btn-gen-rr-all" type="button">สร้างตารางพบกันหมดทุกเกม</button>`
-                : `<button class="btn btn-primary" id="btn-gen-next-round" type="button">สุ่มประกบคู่ เกมที่ 1 ทันที</button>`
-            }
-            ${
-              div.teams.length < 7 && !isRR
-                ? `<button class="btn btn-outline" id="btn-gen-rr-alt" type="button">หรือสร้างแบบพบกันหมด (ทีม < 7)</button>`
-                : ''
-            }
+    if (isRR) {
+      roundContentHtml = `
+        <div class="card">
+          <div class="card-body text-center" style="padding:40px 20px;">
+            <h2 style="margin:0 0 8px;">พร้อมเริ่มการแข่งขัน (${esc(div.name)})</h2>
+            <p style="color:var(--color-text-muted);max-width:560px;margin:0 auto 20px;">
+              มีทีมลงทะเบียนทั้งหมด <strong>${div.teams.length} ทีม</strong> • ระบบที่เลือก: <strong>${esc(modeLabel(div.rules.pairingMode))}</strong><br/>
+              ระบบจะสร้างตารางพบกันหมดทุกเกมให้อัตโนมัติครบทุกคู่
+            </p>
+            <div style="display:flex;justify-content:center;flex-wrap:wrap;gap:10px;">
+              <button class="btn btn-primary" id="btn-gen-rr-all" type="button">สร้างตารางพบกันหมดทุกเกม</button>
+            </div>
           </div>
-        </div>
-      </div>`;
+        </div>`;
+    } else {
+      const drawInfo = analyzeRound1Draw(div);
+      const n = div.teams.length;
+
+      let entryBodyHtml = '';
+      if (r1DrawEntryMode === 'by_team') {
+        entryBodyHtml = `
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:94px;text-align:center;">เลขฉลาก (1–${n})</th>
+                  <th style="width:68px;">รหัส</th>
+                  <th>ทีม / โรงเรียน</th>
+                  <th style="width:155px;">ตำแหน่งโต๊ะเกม 1</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${div.teams
+                  .map((t, idx) => {
+                    const val = t.drawNumber === null || t.drawNumber === undefined || t.drawNumber === '' ? '' : Number(t.drawNumber);
+                    const isNum = val !== '' && Number.isInteger(val);
+                    const isOut = isNum && (val < 1 || val > n);
+                    const isDup = isNum && !isOut && (drawInfo.byNumber.get(val)?.length || 0) > 1;
+                    const cls = isOut || isDup ? 'is-invalid' : isNum ? 'is-valid' : '';
+                    return `
+                      <tr>
+                        <td class="text-center">
+                          <input class="input input-draw ${cls}" type="number" inputmode="numeric" min="1" max="${n}" tabindex="${idx + 1}" data-draw-team="${esc(t.id)}" value="${val === '' ? '' : val}" placeholder="1–${n}" aria-label="หมายเลขจับฉลากของ ${esc(t.name)}" />
+                        </td>
+                        <td class="mono"><strong>${esc(t.code)}</strong></td>
+                        <td>
+                          <div><strong>${esc(t.name)}</strong></div>
+                          <div style="font-size:12px;color:var(--color-text-muted);">${esc(t.school || '-')}</div>
+                        </td>
+                        <td data-draw-board-tag="${esc(t.id)}">
+                          ${isDup ? `<span class="badge badge-red">เลข #${val} ซ้ำ</span>` : isOut ? `<span class="badge badge-red">ต้องเป็น 1–${n}</span>` : formatDrawBoardTag(isNum ? val : null, n)}
+                        </td>
+                      </tr>`;
+                  })
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`;
+      } else {
+        const totalBoards = Math.ceil(n / 2);
+        const slotRows = [];
+        for (let b = 1; b <= totalBoards; b++) {
+          const numA = b * 2 - 1;
+          const numB = b * 2;
+          const assignedA = (drawInfo.byNumber.get(numA) || [])[0]?.id || '';
+          const assignedB = (drawInfo.byNumber.get(numB) || [])[0]?.id || '';
+
+          const renderSlotOptions = (currentTeamId) =>
+            `<option value="">— เลือกทีมที่จับได้ —</option>` +
+            div.teams
+              .map((t) => {
+                const otherNum =
+                  t.id !== currentTeamId && Number.isInteger(Number(t.drawNumber)) && Number(t.drawNumber) >= 1 && Number(t.drawNumber) <= n
+                    ? ` (อยู่ #${Number(t.drawNumber)})`
+                    : '';
+                return `<option value="${esc(t.id)}" ${t.id === currentTeamId ? 'selected' : ''}>${esc(t.code)} ${esc(t.name)}${t.school ? ` — ${esc(t.school)}` : ''}${otherNum}</option>`;
+              })
+              .join('');
+
+          if (numB > n) {
+            slotRows.push(`
+              <div class="draw-slot-card">
+                <div class="draw-preview-board">โต๊ะ ${b}<br/><small>BYE</small></div>
+                <div class="draw-slot-field">
+                  <label class="draw-slot-label">หมายเลข #${numA} (ชนะบาย BYE)</label>
+                  <select class="select" data-draw-slot="${numA}">${renderSlotOptions(assignedA)}</select>
+                </div>
+                <span class="badge badge-blue">BYE</span>
+                <div style="font-size:13px;color:var(--color-text-muted);">ได้ +${div.rules.byePoints} คะแนน, +${div.rules.byeSpread} แต้มผลต่าง</div>
+              </div>`);
+          } else {
+            slotRows.push(`
+              <div class="draw-slot-card">
+                <div class="draw-preview-board">โต๊ะ ${b}</div>
+                <div class="draw-slot-field">
+                  <label class="draw-slot-label">หมายเลข #${numA} (เริ่มก่อน 1st)</label>
+                  <select class="select" data-draw-slot="${numA}">${renderSlotOptions(assignedA)}</select>
+                </div>
+                <span class="vs-pill">VS</span>
+                <div class="draw-slot-field">
+                  <label class="draw-slot-label">หมายเลข #${numB} (เริ่มหลัง 2nd)</label>
+                  <select class="select" data-draw-slot="${numB}">${renderSlotOptions(assignedB)}</select>
+                </div>
+              </div>`);
+          }
+        }
+        entryBodyHtml = `<div style="padding:14px;">${slotRows.join('')}</div>`;
+      }
+
+      roundContentHtml = `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">เริ่มเกมที่ 1 — จับฉลากหน้างาน (${esc(div.name)})</h2>
+              <div style="font-size:13px;color:var(--color-text-muted);margin-top:2px;">
+                กำหนดหมายเลขจับฉลาก 1–${n} ระบบจะประกบคู่ <strong>1 เจอ 2, 3 เจอ 4${n % 2 === 1 ? `, ... (#${n} ชนะบาย)` : '...'}</strong> อัตโนมัติ (เกมที่ 2–${div.rules.qualifyingRounds} ใช้ระบบ ${esc(modeLabel(div.rules.pairingMode))})
+              </div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <button class="btn btn-success btn-sm" id="btn-confirm-manual-draw-top" type="button" ${drawInfo.isComplete ? '' : 'disabled'}>✓ ยืนยันจับฉลาก &amp; สร้างเกมที่ 1</button>
+              <button class="btn btn-outline btn-sm" id="btn-gen-next-round" type="button">หรือให้ระบบสุ่มให้ (Random)</button>
+              ${
+                div.teams.length < 7
+                  ? `<button class="btn btn-outline btn-sm" id="btn-gen-rr-alt" type="button">สร้างแบบพบกันหมด</button>`
+                  : ''
+              }
+            </div>
+          </div>
+          <div class="card-body">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;">
+              <div class="draw-mode-tabs" role="tablist">
+                <button class="draw-mode-tab ${r1DrawEntryMode === 'by_team' ? 'active' : ''}" data-draw-entry-mode="by_team" type="button">วิธีที่ 1: กรอกเลขตามรายชื่อทีม</button>
+                <button class="draw-mode-tab ${r1DrawEntryMode === 'by_slot' ? 'active' : ''}" data-draw-entry-mode="by_slot" type="button">วิธีที่ 2: เลือกทีมใส่หมายเลขโต๊ะ (1–2, 3–4)</button>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                <button class="btn btn-outline btn-sm" id="btn-draw-fill-remaining" type="button">สุ่มเฉพาะเลขที่ว่าง</button>
+                <button class="btn btn-outline btn-sm" id="btn-draw-seq" type="button">เรียง 1–${n} ตามรายชื่อ</button>
+                <button class="btn btn-danger-outline btn-sm" id="btn-draw-clear" type="button">ล้างเลขทั้งหมด</button>
+              </div>
+            </div>
+
+            <div id="r1-draw-status">${renderRound1DrawStatusHtml(drawInfo)}</div>
+
+            <div class="draw-workspace">
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-header">
+                  <h3 class="card-title" style="font-size:14.5px;">
+                    ${r1DrawEntryMode === 'by_team' ? `กรอกหมายเลขจับฉลากของแต่ละทีม (กด Tab เลื่อนลงได้เลย)` : `เลือกทีมตามหมายเลขจับฉลากหน้างาน (โต๊ะ 1–${Math.ceil(n / 2)})`}
+                  </h3>
+                </div>
+                ${entryBodyHtml}
+              </div>
+
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-header">
+                  <h3 class="card-title" style="font-size:14.5px;">ตัวอย่างใบประกบคู่เกมที่ 1 (1 เจอ 2, 3 เจอ 4...)</h3>
+                </div>
+                <div class="card-body" style="padding:12px;">
+                  <div class="draw-preview-list" id="r1-draw-preview">
+                    ${renderRound1DrawPreviewHtml(drawInfo)}
+                  </div>
+                  <div style="margin-top:14px;">
+                    <button class="btn btn-success" id="btn-confirm-manual-draw-bottom" type="button" style="width:100%;" ${drawInfo.isComplete ? '' : 'disabled'}>
+                      ✓ ยืนยันผลจับฉลาก &amp; สร้างเกมที่ 1 (1 เจอ 2, 3 เจอ 4...)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
   } else {
     const prevStandings = calculateStandings(div, currentRound.roundNumber - 1);
     const prevRankMap = new Map(prevStandings.map((s) => [s.teamId, s]));
@@ -814,6 +1111,7 @@ function renderRoundsTab(panel, div, standings) {
                   <div class="team-side">
                     <div class="team-name">
                       <span class="badge badge-blue">BYE</span>
+                      ${m.drawA ? `<span class="badge badge-gray">ฉลาก #${m.drawA}</span>` : ''}
                       ${esc(tA.code)} ${esc(tA.name)}
                     </div>
                     <div class="team-sub">${esc(tA.school || '-')} • ชนะบายอัตโนมัติ</div>
@@ -839,6 +1137,7 @@ function renderRoundsTab(panel, div, standings) {
                 <div class="team-side right">
                   <div class="team-name">
                     ${currentRound.roundNumber > 1 && rA ? `<span class="badge badge-gray">#${rA.rank}</span>` : ''}
+                    ${currentRound.roundNumber === 1 && m.drawA ? `<span class="badge badge-blue">ฉลาก #${m.drawA}</span>` : ''}
                     ${esc(tA.code)} ${esc(tA.name)}
                   </div>
                   <div class="team-sub">${esc(tA.school || '')} • <strong style="color:var(--color-primary);">เริ่มก่อน (1st)</strong></div>
@@ -865,6 +1164,7 @@ function renderRoundsTab(panel, div, standings) {
                 <div class="team-side">
                   <div class="team-name">
                     ${esc(tB.code)} ${esc(tB.name)}
+                    ${currentRound.roundNumber === 1 && m.drawB ? `<span class="badge badge-gray">ฉลาก #${m.drawB}</span>` : ''}
                     ${currentRound.roundNumber > 1 && rB ? `<span class="badge badge-gray">#${rB.rank}</span>` : ''}
                   </div>
                   <div class="team-sub">เริ่มหลัง (2nd) • ${esc(tB.school || '')}</div>
@@ -917,6 +1217,134 @@ function renderRoundsTab(panel, div, standings) {
       renderMain();
     });
   });
+
+  // Bind Round 1 Physical Lot Draw Controls (when no rounds yet)
+  if (!currentRound && div.rules.pairingMode !== 'round_robin') {
+    const refreshDrawPanelsInPlace = () => {
+      const info = analyzeRound1Draw(div);
+      const n = div.teams.length;
+      const statusEl = document.getElementById('r1-draw-status');
+      const prevEl = document.getElementById('r1-draw-preview');
+      if (statusEl) statusEl.innerHTML = renderRound1DrawStatusHtml(info);
+      if (prevEl) prevEl.innerHTML = renderRound1DrawPreviewHtml(info);
+
+      // Update each input class & board tag without replacing inputs (keeps keyboard focus!)
+      panel.querySelectorAll('[data-draw-team]').forEach((inp) => {
+        const tid = inp.dataset.drawTeam;
+        const team = div.teams.find((x) => x.id === tid);
+        const val = team && team.drawNumber !== null && team.drawNumber !== undefined && team.drawNumber !== '' ? Number(team.drawNumber) : '';
+        const isNum = val !== '' && Number.isInteger(val);
+        const isOut = isNum && (val < 1 || val > n);
+        const isDup = isNum && !isOut && (info.byNumber.get(val)?.length || 0) > 1;
+        inp.classList.toggle('is-invalid', isOut || isDup);
+        inp.classList.toggle('is-valid', isNum && !isOut && !isDup);
+
+        const tagEl = panel.querySelector(`[data-draw-board-tag="${tid}"]`);
+        if (tagEl) {
+          tagEl.innerHTML = isDup
+            ? `<span class="badge badge-red">เลข #${val} ซ้ำ</span>`
+            : isOut
+              ? `<span class="badge badge-red">ต้องเป็น 1–${n}</span>`
+              : formatDrawBoardTag(isNum ? val : null, n);
+        }
+      });
+
+      const btnTop = document.getElementById('btn-confirm-manual-draw-top');
+      const btnBot = document.getElementById('btn-confirm-manual-draw-bottom');
+      if (btnTop) btnTop.disabled = !info.isComplete;
+      if (btnBot) btnBot.disabled = !info.isComplete;
+    };
+
+    panel.querySelectorAll('[data-draw-entry-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        r1DrawEntryMode = btn.dataset.drawEntryMode;
+        renderMain();
+      });
+    });
+
+    panel.querySelectorAll('[data-draw-team]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const tid = inp.dataset.drawTeam;
+        const team = div.teams.find((x) => x.id === tid);
+        if (!team) return;
+        team.drawNumber = inp.value === '' ? null : Number(inp.value);
+        refreshDrawPanelsInPlace();
+        persistState();
+      });
+    });
+
+    panel.querySelectorAll('[data-draw-slot]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const slotNum = Number(sel.dataset.drawSlot);
+        const chosenId = sel.value;
+        // Clear any team currently holding this slotNum
+        for (const t of div.teams) {
+          if (Number(t.drawNumber) === slotNum) t.drawNumber = null;
+        }
+        if (chosenId) {
+          const team = div.teams.find((x) => x.id === chosenId);
+          if (team) team.drawNumber = slotNum;
+        }
+        persistState();
+        renderMain();
+      });
+    });
+
+    document.getElementById('btn-draw-clear')?.addEventListener('click', () => {
+      for (const t of div.teams) t.drawNumber = null;
+      persistState();
+      showToast('ล้างหมายเลขจับฉลากทั้งหมดแล้วค่ะ', 'info');
+      renderMain();
+    });
+
+    document.getElementById('btn-draw-seq')?.addEventListener('click', () => {
+      div.teams.forEach((t, idx) => {
+        t.drawNumber = idx + 1;
+      });
+      persistState();
+      showToast(`กำหนดหมายเลข 1–${div.teams.length} เรียงตามลำดับรายชื่อแล้วค่ะ`, 'success');
+      renderMain();
+    });
+
+    document.getElementById('btn-draw-fill-remaining')?.addEventListener('click', () => {
+      const info = analyzeRound1Draw(div);
+      const n = div.teams.length;
+      const pool = [...info.missingNumbers];
+      // Shuffle remaining numbers
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      // Assign to teams that have empty, out-of-range, or duplicate slots (keeping the first team of each duplicate)
+      const keptNums = new Set();
+      for (const t of div.teams) {
+        const num = Number(t.drawNumber);
+        if (Number.isInteger(num) && num >= 1 && num <= n && !keptNums.has(num)) {
+          keptNums.add(num);
+        } else {
+          t.drawNumber = pool.length ? pool.shift() : null;
+        }
+      }
+      persistState();
+      showToast('สุ่มเติมหมายเลขที่ยังว่างครบเรียบร้อยค่ะ', 'success');
+      renderMain();
+    });
+
+    const handleConfirmManualDraw = () => {
+      try {
+        const newRound = generateNextRound(div, 'manual_draw');
+        div.rounds.push(newRound);
+        selectedRoundNumber = newRound.roundNumber;
+        persistState();
+        showToast(`ประกบคู่เกมที่ 1 จากผลจับฉลาก (1 เจอ 2, 3 เจอ 4...) เรียบร้อยค่ะ`, 'success');
+        renderAll();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    };
+    document.getElementById('btn-confirm-manual-draw-top')?.addEventListener('click', handleConfirmManualDraw);
+    document.getElementById('btn-confirm-manual-draw-bottom')?.addEventListener('click', handleConfirmManualDraw);
+  }
 
   const handleGenerateNext = () => {
     // Check if previous round has incomplete scores — identify exact missing table numbers!
@@ -2452,16 +2880,16 @@ function printRoundSheet(div, round) {
             if (m.isBye) {
               return `<tr>
                 <td style="text-align:center;font-weight:700;">${m.table}</td>
-                <td><strong>${esc(tA?.code)} ${esc(tA?.name)}</strong><br/><small>${esc(tA?.school || '')}</small></td>
+                <td><strong>${m.drawA ? `[#${m.drawA}] ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</strong><br/><small>${esc(tA?.school || '')}</small></td>
                 <td colspan="5" style="text-align:center;font-weight:700;">ชนะบาย (BYE) — ได้ +${div.rules.byePoints} คะแนนสะสม, +${div.rules.byeSpread} แต้มผลต่าง</td>
               </tr>`;
             }
             return `<tr>
               <td style="text-align:center;font-weight:700;">${m.table}</td>
-              <td><strong>${esc(tA?.code)} ${esc(tA?.name)}</strong><br/><small>${esc(tA?.school || '')}</small></td>
+              <td><strong>${m.drawA ? `[#${m.drawA}] ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</strong><br/><small>${esc(tA?.school || '')}</small></td>
               <td style="text-align:center;">${ev.completed ? ev.netA : ''}</td>
               <td></td>
-              <td><strong>${esc(tB?.code)} ${esc(tB?.name)}</strong><br/><small>${esc(tB?.school || '')}</small></td>
+              <td><strong>${m.drawB ? `[#${m.drawB}] ` : ''}${esc(tB?.code)} ${esc(tB?.name)}</strong><br/><small>${esc(tB?.school || '')}</small></td>
               <td style="text-align:center;">${ev.completed ? ev.netB : ''}</td>
               <td></td>
             </tr>`;
@@ -2576,6 +3004,397 @@ async function initLiveViewer(params) {
   if (useSupabase || source === 'local' || gistId) {
     viewerRefreshTimer = setInterval(fetchLive, 10000);
   }
+}
+
+/* ============================================================
+   CLOUD SAVE SLOTS / MULTI-TOURNAMENT MANAGER (SAVE / LOAD / RESTART)
+   ============================================================ */
+function generateSaveSlotId(prefix = 'save') {
+  const now = new Date();
+  const pad = (x) => String(x).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const rand = Math.random().toString(36).slice(2, 5);
+  return `${prefix}_${stamp}_${rand}`;
+}
+
+async function switchTournamentSlot(slotId, fallbackName = null) {
+  const cleanId = (slotId || 'default').trim();
+  syncCfg = { ...syncCfg, tournamentId: cleanId };
+  saveSyncConfig(syncCfg);
+
+  // Sync URL ?tid= cleanly without page reload
+  try {
+    const u = new URL(location.href);
+    if (cleanId === 'default') u.searchParams.delete('tid');
+    else u.searchParams.set('tid', cleanId);
+    history.replaceState(null, '', u.toString());
+  } catch {
+    // ignore
+  }
+
+  cloudRowTimestamps = {};
+  hasUnsyncedLocalEdits = false;
+  selectedRoundNumber = 1;
+
+  const cloud = await fetchFromSupabase(syncCfg);
+  if (cloud.exists && cloud.divisions.length > 0) {
+    state.tournamentName = cloud.tournamentName;
+    state.updatedAt = cloud.updatedAt;
+    state.divisions = cloud.divisions;
+    state.activeDivisionId = state.divisions[0].id;
+    cloudRowTimestamps = { ...(cloud.rowUpdatedMap || {}) };
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore
+    }
+  } else {
+    const fresh = createInitialState();
+    fresh.tournamentName = fallbackName || cloud.tournamentName || `งานแข่งขัน A-Math (${cleanId})`;
+    state = fresh;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore
+    }
+    if (adminPin) {
+      persistState(true, true);
+    }
+  }
+
+  const activeDiv = getActiveDivision();
+  activeTab = activeDiv.teams.length === 0 ? 'teams' : 'rounds';
+  renderAll();
+}
+
+async function openSaveSlotsModal() {
+  if (!isSupabaseConfigured(syncCfg)) {
+    openModal(`
+      <div class="modal-header">
+        <h3>จัดการเซฟ / งานแข่งขัน</h3>
+        <button class="btn btn-outline btn-sm" id="m-close" type="button">ปิด</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-info">ระบบ Save Slots บน Cloud ต้องเชื่อมต่อ Supabase ก่อนค่ะ (สามารถสำรอง/กู้คืนไฟล์ JSON ได้ที่แท็บ "5. ตั้งค่ากติกา &amp; แชร์สด")</div>
+      </div>
+    `);
+    document.getElementById('m-close').onclick = closeModal;
+    return;
+  }
+
+  const currentTid = syncCfg.tournamentId || 'default';
+  const totalTeams = state.divisions.reduce((sum, d) => sum + (d.teams?.length || 0), 0);
+  const totalRounds = state.divisions.reduce((sum, d) => sum + (d.rounds?.length || 0), 0);
+  const nowStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+
+  openModal(`
+    <div class="modal-header">
+      <h3>เซฟ / สลับงานแข่งขัน (Save Slots)</h3>
+      <button class="btn btn-outline btn-sm" id="m-close" type="button">ปิด</button>
+    </div>
+    <div class="modal-body">
+      <div class="alert alert-info" style="margin-bottom:14px;">
+        <div>
+          <div style="font-size:12px;opacity:0.85;">กำลังเปิดใช้งานเซฟ: <code class="mono">${esc(currentTid)}</code></div>
+          <div style="font-weight:800;font-size:15px;">${esc(state.tournamentName)}</div>
+          <div style="font-size:12.5px;">${state.divisions.length} รุ่น • ${totalTeams} ทีม • แข่งแล้ว ${totalRounds} เกม</div>
+        </div>
+        ${!adminPin ? `<button class="btn btn-accent btn-sm" id="m-saves-unlock" type="button">ปลดล็อก PIN เพื่อสร้าง/ลบเซฟ</button>` : `<span class="badge badge-green">ปลดล็อกกรรมการแล้ว ✓</span>`}
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-bottom:16px;">
+        <div class="card" style="margin-bottom:0;">
+          <div class="card-body" style="padding:12px;">
+            <div style="font-weight:800;font-size:14px;margin-bottom:4px;">💾 บันทึกสำเนาเก็บไว้ (Save As)</div>
+            <div style="font-size:12px;color:var(--color-text-muted);margin-bottom:8px;">ก๊อปปี้งานปัจจุบันทั้งรายชื่อและคะแนนเก็บไว้เป็นอีก 1 เซฟ กันหายหรือย้อนกลับมาโหลดทีหลังได้</div>
+            <input class="input input-sm" id="m-save-clone-name" value="${esc(`สำรอง ${state.tournamentName} (${nowStr})`)}" placeholder="ตั้งชื่อเซฟสำรอง..." style="margin-bottom:8px;" />
+            <button class="btn btn-primary btn-sm" id="m-btn-save-clone" type="button" style="width:100%;">บันทึกสำเนาเป็นเซฟใหม่</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:0;">
+          <div class="card-body" style="padding:12px;">
+            <div style="font-weight:800;font-size:14px;margin-bottom:4px;">✨ สร้างงานแข่งใหม่ (เซฟเปล่า)</div>
+            <div style="font-size:12px;color:var(--color-text-muted);margin-bottom:8px;">เริ่มงานแข่งรายการอื่นแบบโล่ง ๆ โดยไม่กระทบรายชื่อ 34 ทีมของงานแข่งจริง</div>
+            <input class="input input-sm" id="m-save-new-name" placeholder="เช่น แข่ง A-Math ระดับเขตพื้นที่..." style="margin-bottom:8px;" />
+            <button class="btn btn-success btn-sm" id="m-btn-save-new" type="button" style="width:100%;">สร้างงานแข่งใหม่ &amp; เปิดทันที</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;border-color:#FDE68A;background:#FFFDF5;">
+        <div class="card-body" style="padding:12px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+          <div>
+            <div style="font-weight:800;font-size:13.5px;color:#92400E;">🔁 รีสตาร์ทงานที่เปิดอยู่นี้ (เริ่มเกมที่ 1 ใหม่)</div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:#78350F;margin-top:4px;cursor:pointer;">
+              <input type="checkbox" id="m-restart-backup-chk" checked />
+              บันทึกสำเนาเซฟปัจจุบันเก็บไว้บน Cloud อัตโนมัติก่อนรีสตาร์ท (กันพลาด)
+            </label>
+          </div>
+          <button class="btn btn-danger-outline btn-sm" id="m-btn-restart-keep-teams" type="button">รีสตาร์ท (เก็บรายชื่อทีมไว้)</button>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <strong style="font-size:14px;">รายการเซฟทั้งหมดบน Cloud (กดโหลดสลับได้ตลอดเวลา)</strong>
+        <button class="btn btn-outline btn-sm" id="m-saves-refresh" type="button">รีเฟรชรายการ</button>
+      </div>
+      <div id="m-saves-list" style="max-height:290px;overflow-y:auto;">
+        <div style="padding:20px;text-align:center;color:var(--color-text-muted);">กำลังโหลดรายการเซฟจาก Supabase...</div>
+      </div>
+    </div>
+  `);
+
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('m-saves-unlock')?.addEventListener('click', () => {
+    closeModal();
+    openAdminPinModal();
+  });
+
+  const requirePinForWrite = () => {
+    if (!adminPin) {
+      showToast('กรุณาปลดล็อกรหัส PIN กรรมการก่อนจัดการเซฟค่ะ', 'error');
+      closeModal();
+      openAdminPinModal();
+      return false;
+    }
+    return true;
+  };
+
+  const renderSlotList = async () => {
+    const listEl = document.getElementById('m-saves-list');
+    if (!listEl) return;
+    listEl.innerHTML = `<div style="padding:18px;text-align:center;color:var(--color-text-muted);">กำลังโหลดรายการเซฟ...</div>`;
+    try {
+      const slots = await listSupabaseTournaments(syncCfg);
+      if (!slots || !slots.length) {
+        listEl.innerHTML = `<div style="padding:18px;text-align:center;color:var(--color-text-muted);">ยังไม่มีรายการเซฟบน Cloud</div>`;
+        return;
+      }
+      listEl.innerHTML = slots
+        .map((s) => {
+          const isActive = s.id === (syncCfg.tournamentId || 'default');
+          const updatedText = s.updated_at
+            ? new Date(s.updated_at).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' })
+            : '-';
+          return `
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border:1px solid ${isActive ? 'var(--color-primary)' : 'var(--color-border-soft)'};background:${isActive ? '#F0F7FF' : '#FFFFFF'};border-radius:8px;margin-bottom:8px;">
+              <div style="min-width:200px;flex:1;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>${esc(s.name)}</strong>
+                  ${isActive ? `<span class="badge badge-blue">กำลังเปิดอยู่</span>` : ''}
+                  ${s.id === 'default' ? `<span class="badge badge-gold">เซฟหลัก</span>` : ''}
+                </div>
+                <div style="font-size:12px;color:var(--color-text-muted);margin-top:2px;">
+                  รหัส: <code class="mono">${esc(s.id)}</code> • ${s.division_count} รุ่น • <strong>${s.team_count} ทีม</strong> • แข่งแล้ว ${s.rounds_count} เกม • อัปเดต ${esc(updatedText)}
+                </div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${!isActive ? `<button class="btn btn-primary btn-sm" data-slot-load="${esc(s.id)}" data-slot-name="${esc(s.name)}" type="button">โหลดเซฟนี้</button>` : ''}
+                <button class="btn btn-outline btn-sm" data-slot-link="${esc(s.id)}" type="button" title="คัดลอกลิงก์เพื่อเปิดเซฟนี้บนเครื่องอื่น">ลิงก์</button>
+                <button class="btn btn-outline btn-sm" data-slot-rename="${esc(s.id)}" data-slot-name="${esc(s.name)}" type="button">เปลี่ยนชื่อ</button>
+                ${s.id !== 'default' ? `<button class="btn btn-danger-outline btn-sm" data-slot-delete="${esc(s.id)}" data-slot-name="${esc(s.name)}" type="button">ลบ</button>` : ''}
+              </div>
+            </div>`;
+        })
+        .join('');
+
+      listEl.querySelectorAll('[data-slot-load]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const targetId = btn.dataset.slotLoad;
+          const targetName = btn.dataset.slotName;
+          btn.disabled = true;
+          btn.textContent = 'กำลังโหลด...';
+          try {
+            await switchTournamentSlot(targetId, targetName);
+            closeModal();
+            showToast(`โหลดเซฟ "${targetName}" เรียบร้อยแล้วค่ะ`, 'success');
+          } catch (err) {
+            showToast(err.message, 'error');
+            btn.disabled = false;
+            btn.textContent = 'โหลดเซฟนี้';
+          }
+        });
+      });
+
+      listEl.querySelectorAll('[data-slot-link]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const u = new URL(`${location.origin}${location.pathname}`);
+          if (btn.dataset.slotLink !== 'default') u.searchParams.set('tid', btn.dataset.slotLink);
+          try {
+            await navigator.clipboard.writeText(u.toString());
+            showToast('คัดลอกลิงก์เปิดเซฟนี้บนเครื่องอื่นแล้วค่ะ', 'success');
+          } catch {
+            prompt('คัดลอกลิงก์นี้ไปเปิดบนเครื่องอื่นได้เลยค่ะ:', u.toString());
+          }
+        });
+      });
+
+      listEl.querySelectorAll('[data-slot-rename]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (!requirePinForWrite()) return;
+          const targetId = btn.dataset.slotRename;
+          const oldName = btn.dataset.slotName;
+          const nextName = prompt('ตั้งชื่อเซฟ / งานแข่งขันใหม่:', oldName);
+          if (!nextName || !nextName.trim() || nextName.trim() === oldName) return;
+          try {
+            await renameSupabaseTournament(syncCfg, adminPin, targetId, nextName.trim());
+            if (targetId === (syncCfg.tournamentId || 'default')) {
+              state.tournamentName = nextName.trim();
+              persistState(false);
+              renderAll();
+            }
+            showToast('เปลี่ยนชื่อเซฟเรียบร้อยแล้วค่ะ', 'success');
+            renderSlotList();
+          } catch (err) {
+            showToast(err.message === 'INVALID_PIN' ? 'รหัส PIN ไม่ถูกต้องค่ะ' : err.message, 'error');
+          }
+        });
+      });
+
+      listEl.querySelectorAll('[data-slot-delete]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (!requirePinForWrite()) return;
+          const targetId = btn.dataset.slotDelete;
+          const targetName = btn.dataset.slotName;
+          if (!confirm(`ยืนยันลบเซฟ "${targetName}" (${targetId}) ออกจาก Cloud ถาวรใช่ไหมคะ?`)) return;
+          try {
+            await deleteSupabaseTournament(syncCfg, adminPin, targetId);
+            showToast(`ลบเซฟ "${targetName}" แล้วค่ะ`, 'info');
+            if (targetId === (syncCfg.tournamentId || 'default')) {
+              await switchTournamentSlot('default');
+              closeModal();
+              return;
+            }
+            renderSlotList();
+          } catch (err) {
+            showToast(err.message === 'INVALID_PIN' ? 'รหัส PIN ไม่ถูกต้องค่ะ' : err.message, 'error');
+          }
+        });
+      });
+    } catch (err) {
+      listEl.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
+    }
+  };
+
+  document.getElementById('m-saves-refresh')?.addEventListener('click', renderSlotList);
+
+  // Action 1: Save As (Clone current tournament to a new Cloud Save Slot)
+  document.getElementById('m-btn-save-clone')?.addEventListener('click', async () => {
+    if (!requirePinForWrite()) return;
+    const nameInp = document.getElementById('m-save-clone-name');
+    const newName = nameInp?.value.trim() || `สำรอง ${state.tournamentName}`;
+    const newTid = generateSaveSlotId('save');
+    const btn = document.getElementById('m-btn-save-clone');
+    btn.disabled = true;
+    btn.textContent = 'กำลังบันทึกสำเนา...';
+    try {
+      // Ensure latest local state is synced before cloning on server
+      for (let i = 0; i < state.divisions.length; i++) {
+        await upsertDivisionToSupabase(syncCfg, adminPin, state.divisions[i], i, state.tournamentName);
+      }
+      await createSupabaseTournament(syncCfg, adminPin, {
+        newTid,
+        newName,
+        cloneDivisions: true,
+      });
+      showToast(`บันทึกสำเนา "${newName}" ขึ้น Cloud เรียบร้อยแล้วค่ะ`, 'success');
+      renderSlotList();
+    } catch (err) {
+      showToast(err.message === 'INVALID_PIN' ? 'รหัส PIN ไม่ถูกต้องค่ะ' : err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'บันทึกสำเนาเป็นเซฟใหม่';
+    }
+  });
+
+  // Action 2: Create New Blank Tournament & Switch to it
+  document.getElementById('m-btn-save-new')?.addEventListener('click', async () => {
+    if (!requirePinForWrite()) return;
+    const newName = document.getElementById('m-save-new-name')?.value.trim();
+    if (!newName) return showToast('กรุณากรอกชื่องานแข่งขันใหม่ก่อนค่ะ', 'error');
+    const newTid = generateSaveSlotId('event');
+    const btn = document.getElementById('m-btn-save-new');
+    btn.disabled = true;
+    btn.textContent = 'กำลังสร้างงานใหม่...';
+    try {
+      await createSupabaseTournament(syncCfg, adminPin, {
+        newTid,
+        newName,
+        cloneDivisions: false,
+      });
+      await switchTournamentSlot(newTid, newName);
+      closeModal();
+      showToast(`สร้างและเปิดงานแข่งใหม่ "${newName}" เรียบร้อยค่ะ (เซฟเดิมยังอยู่ครบไม่หาย)`, 'success');
+    } catch (err) {
+      showToast(err.message === 'INVALID_PIN' ? 'รหัส PIN ไม่ถูกต้องค่ะ' : err.message, 'error');
+      btn.disabled = false;
+      btn.textContent = 'สร้างงานแข่งใหม่ & เปิดทันที';
+    }
+  });
+
+  // Action 3: Restart current tournament (clear rounds, drawNumbers, finals; keep teams!)
+  document.getElementById('m-btn-restart-keep-teams')?.addEventListener('click', async () => {
+    if (!requirePinForWrite()) return;
+    const autoBackup = Boolean(document.getElementById('m-restart-backup-chk')?.checked);
+    const msg = autoBackup
+      ? `ยืนยันรีสตาร์ท "${state.tournamentName}" (ล้างผลแข่ง/เลขจับฉลากทุกรุ่น แต่เก็บรายชื่อทีมไว้ครบ) และบันทึกสำเนาเดิมเก็บไว้เป็นเซฟสำรองก่อนใช่ไหมคะ?`
+      : `ยืนยันรีสตาร์ท "${state.tournamentName}" โดยไม่สำรองข้อมูลเดิมใช่ไหมคะ?`;
+    if (!confirm(msg)) return;
+
+    const btn = document.getElementById('m-btn-restart-keep-teams');
+    btn.disabled = true;
+    btn.textContent = 'กำลังรีสตาร์ท...';
+    try {
+      if (autoBackup) {
+        const backupName = `สำรองก่อนรีสตาร์ท — ${state.tournamentName} (${new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })})`;
+        const backupTid = generateSaveSlotId('backup');
+        for (let i = 0; i < state.divisions.length; i++) {
+          await upsertDivisionToSupabase(syncCfg, adminPin, state.divisions[i], i, state.tournamentName);
+        }
+        await createSupabaseTournament(syncCfg, adminPin, {
+          newTid: backupTid,
+          newName: backupName,
+          cloneDivisions: true,
+        });
+      }
+
+      for (const div of state.divisions) {
+        div.rounds = [];
+        for (const t of div.teams) t.drawNumber = null;
+        div.finals = {
+          enabled: false,
+          teamAId: null,
+          teamBId: null,
+          games: [
+            { gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 },
+            { gameNumber: 2, rawA: null, rawB: null, overA: 0, overB: 0 },
+          ],
+          tiebreakGames: [{ gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 }],
+        };
+      }
+      selectedRoundNumber = 1;
+      for (let i = 0; i < state.divisions.length; i++) {
+        const ts = await upsertDivisionToSupabase(syncCfg, adminPin, state.divisions[i], i, state.tournamentName);
+        if (ts) cloudRowTimestamps[state.divisions[i].id] = ts;
+      }
+      persistState(false);
+      closeModal();
+      renderAll();
+      showToast(
+        autoBackup
+          ? 'สำรองเซฟเดิมและรีสตาร์ทเริ่มเกมที่ 1 ใหม่เรียบร้อยค่ะ (รายชื่อทีมอยู่ครบ)'
+          : 'รีสตาร์ทเริ่มเกมที่ 1 ใหม่เรียบร้อยค่ะ (รายชื่อทีมอยู่ครบ)',
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message === 'INVALID_PIN' ? 'รหัส PIN ไม่ถูกต้องค่ะ' : err.message, 'error');
+      btn.disabled = false;
+      btn.textContent = 'รีสตาร์ท (เก็บรายชื่อทีมไว้)';
+    }
+  });
+
+  renderSlotList();
 }
 
 /* ============================================================
@@ -2755,7 +3574,7 @@ function renderLiveViewer(isRealtime) {
                 return `
                   <div class="match-card bye-card ${hl ? 'my-team-highlight' : ''}">
                     <div class="board-num"><small>โต๊ะ</small><span>BYE</span></div>
-                    <div class="team-side"><div class="team-name">${esc(tA?.code)} ${esc(tA?.name)}</div><div class="team-sub">${esc(tA?.school || '')} • ชนะบาย (+${ev.pointsA} คะแนน)</div></div>
+                    <div class="team-side"><div class="team-name">${m.drawA ? `<span class="badge badge-gray">#${m.drawA}</span> ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</div><div class="team-sub">${esc(tA?.school || '')} • ชนะบาย (+${ev.pointsA} คะแนน)</div></div>
                     <span class="badge badge-blue">+${ev.cappedSpreadA} แต้ม</span>
                   </div>`;
               }
@@ -2763,14 +3582,14 @@ function renderLiveViewer(isRealtime) {
                 <div class="match-card ${ev.completed ? 'completed' : ''} ${hl ? 'my-team-highlight' : ''}">
                   <div class="board-num"><small>โต๊ะ</small><span>${m.table}</span></div>
                   <div class="team-side right">
-                    <div class="team-name">${esc(tA?.code)} ${esc(tA?.name)}</div>
+                    <div class="team-name">${latestRound.roundNumber === 1 && m.drawA ? `<span class="badge badge-blue">#${m.drawA}</span> ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</div>
                     <div class="team-sub">${esc(tA?.school || '')} (เริ่มก่อน)</div>
                   </div>
                   <div class="mono" style="font-size:20px;font-weight:800;color:var(--color-primary);">
                     ${ev.completed ? `${ev.netA} : ${ev.netB}` : 'VS'}
                   </div>
                   <div class="team-side">
-                    <div class="team-name">${esc(tB?.code)} ${esc(tB?.name)}</div>
+                    <div class="team-name">${esc(tB?.code)} ${esc(tB?.name)}${latestRound.roundNumber === 1 && m.drawB ? ` <span class="badge badge-gray">#${m.drawB}</span>` : ''}</div>
                     <div class="team-sub">${esc(tB?.school || '')}</div>
                   </div>
                   <div class="match-summary">${renderMatchSummaryHtml(ev, latestRound.maxSpread)}</div>

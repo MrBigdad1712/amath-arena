@@ -293,4 +293,41 @@ function makeDivAfter4Rounds(teamCount, scoresPerRound) {
   console.log('✓ Test 10 passed: Round 5 Gibson BYE mode on odd 7-team field leaves clean even active boards');
 }
 
-console.log('\nAll 10 A-Math Engine tests passed 100%!');
+// Test 11: Deferred BYE scoring — BYE / Gibson BYE points must NOT be added to standings until all playing tables in that round finish
+{
+  const div = makeDivAfter4Rounds(7, [
+    [[0, 4, 450, 250], [1, 5, 450, 250], [2, 3, 400, 300], [6, null, null, null]],
+    [[0, 5, 450, 250], [1, 4, 450, 250], [2, 6, 400, 300], [3, null, null, null]],
+    [[0, 1, 450, 300], [2, 4, 400, 300], [3, 6, 450, 300], [5, null, null, null]],
+    [[0, 2, 450, 250], [1, 6, 450, 350], [3, 5, 450, 300], [4, null, null, null]],
+  ]);
+  div.rules.gibsonizeStyle = 'gibson_bye';
+  const beforeR5 = calculateStandings(div);
+  const t0Before = beforeR5.find((s) => s.teamId === div.teams[0].id);
+  assert.equal(t0Before.played, 4);
+  assert.equal(t0Before.matchPoints, 8);
+
+  const r5 = generateNextRound(div);
+  div.rounds.push(r5);
+
+  // Mid-round (0 playing tables scored): Gibson BYE must NOT have been added yet!
+  const midR5 = calculateStandings(div);
+  const t0Mid = midR5.find((s) => s.teamId === div.teams[0].id);
+  assert.equal(t0Mid.played, 4, 'Gibson BYE must NOT count before playing tables finish');
+  assert.equal(t0Mid.matchPoints, 8);
+
+  // Finish all playing tables in Round 5 -> Gibson BYE automatically counts!
+  for (const m of r5.matches) {
+    if (!m.isBye) {
+      m.rawA = 410;
+      m.rawB = 360;
+    }
+  }
+  const afterR5 = calculateStandings(div);
+  const t0After = afterR5.find((s) => s.teamId === div.teams[0].id);
+  assert.equal(t0After.played, 5, 'Once all playing tables finish, Gibson BYE counts automatically');
+  assert.equal(t0After.matchPoints, 10);
+  console.log('✓ Test 11 passed: Deferred BYE scoring holds BYE points until all playing tables in the round finish');
+}
+
+console.log('\nAll 11 A-Math Engine tests passed 100%!');

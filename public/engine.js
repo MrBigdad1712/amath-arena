@@ -219,17 +219,25 @@ export function calculateStandings(division, upToRound = Infinity) {
   const sortedRounds = [...rounds]
     .filter((r) => r.roundNumber <= upToRound)
     .sort((a, b) => a.roundNumber - b.roundNumber);
+  const latestRoundNum = sortedRounds.length ? sortedRounds[sortedRounds.length - 1].roundNumber : 0;
 
   for (const round of sortedRounds) {
     const cap = Number.isFinite(Number(round.maxSpread))
       ? Number(round.maxSpread)
       : getRoundMaxSpread(rules, round.roundNumber);
 
+    // Defer BYE / Gibson BYE points in the active (latest) round until all playing tables in that round finish
+    // so BYE teams do not prematurely jump ahead in standings mid-round.
+    const nonByeMatches = round.matches.filter((m) => !m.isBye);
+    const roundAllNonByeDone = nonByeMatches.every((m) => evaluateMatch(m, rules, cap).completed);
+    const countByes = roundAllNonByeDone || round.roundNumber < latestRoundNum;
+
     for (const m of round.matches) {
       const ev = evaluateMatch(m, rules, cap);
       if (!ev.completed) continue;
 
       if (ev.isBye) {
+        if (!countByes) continue;
         const sA = map.get(m.teamAId);
         if (sA) {
           sA.played += 1;

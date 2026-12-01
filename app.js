@@ -10,8 +10,8 @@ import {
   generateRoundRobinSchedule,
   getRoundMaxSpread,
   analyzeGibsonize,
-} from './engine.js?v=20261201f';
-import { renderQRSvg } from './qr.js?v=20261201f';
+} from './engine.js?v=20261201g';
+import { renderQRSvg } from './qr.js?v=20261201g';
 import {
   parseTeamsText,
   exportStandingsCsv,
@@ -41,7 +41,7 @@ import {
   encodeSnapshot,
   decodeSnapshot,
   buildViewerUrl,
-} from './sync.js?v=20261201f';
+} from './sync.js?v=20261201g';
 
 const STORAGE_KEY = 'amath_arena_state_v1';
 
@@ -1713,6 +1713,49 @@ function clearFinalsScores(div) {
   div.finals.tiebreakGames = [{ gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 }];
 }
 
+function renderFinalsPodiumInner(f, teamMap) {
+  const champ = teamMap.get(f.championId);
+  const runner = teamMap.get(f.runnerUpId);
+  const third = teamMap.get(f.thirdPlaceId);
+  return `
+    <div class="podium-card podium-1">
+      <div class="podium-medal" style="color:#B45309;">🏆 ชนะเลิศ (Champion)</div>
+      <div class="podium-team">${champ ? `${esc(champ.code)} ${esc(champ.name)}` : 'รอผลรอบชิงชนะเลิศ'}</div>
+      <div class="podium-school">${champ ? esc(champ.school || '-') : '-'}</div>
+      ${champ && f.allMainGamesDone ? `<div style="margin-top:6px;"><span class="badge badge-gold mono">รวม ${f.championId === f.teamAId ? `${f.totalA} - ${f.totalB}` : `${f.totalB} - ${f.totalA}`}</span></div>` : ''}
+    </div>
+    <div class="podium-card podium-2">
+      <div class="podium-medal" style="color:#475569;">🥈 รองชนะเลิศอันดับ 1</div>
+      <div class="podium-team">${runner ? `${esc(runner.code)} ${esc(runner.name)}` : 'รอผลรอบชิงชนะเลิศ'}</div>
+      <div class="podium-school">${runner ? esc(runner.school || '-') : '-'}</div>
+      ${runner && f.allMainGamesDone ? `<div style="margin-top:6px;"><span class="badge badge-gray mono">รวม ${f.runnerUpId === f.teamAId ? `${f.totalA} - ${f.totalB}` : `${f.totalB} - ${f.totalA}`}</span></div>` : ''}
+    </div>
+    <div class="podium-card podium-3">
+      <div class="podium-medal" style="color:#92400E;">🥉 รองชนะเลิศอันดับ 2 (อันดับ 3 รอบคัดเลือก)</div>
+      <div class="podium-team">${third ? `${esc(third.code)} ${esc(third.name)}` : 'รอผลรอบคัดเลือก'}</div>
+      <div class="podium-school">${third ? esc(third.school || '-') : '-'}</div>
+    </div>`;
+}
+
+function renderFinalsTotalBarInner(f, tA, tB) {
+  return `
+    <div>
+      <strong>${f.finalsGamesCount === 1 ? 'ผลคะแนนรอบชิง (1 เกม):' : `ผลรวมแต้มรอบชิง (${f.finalsGamesCount} เกม):`}</strong>
+      ${esc(tA?.name || 'ฝั่ง A')} <span class="mono" style="font-size:18px;font-weight:800;">${f.totalA}</span>
+      —
+      <span class="mono" style="font-size:18px;font-weight:800;">${f.totalB}</span> ${esc(tB?.name || 'ฝั่ง B')}
+    </div>
+    ${
+      f.needsTiebreak
+        ? `<span class="badge badge-red">${
+            f.finalsGamesCount === 2
+              ? 'ผลรวมเสมอกัน! แข่งต่อกระดานตัดสิน (ข้อ 7.5)'
+              : 'ผลเสมอกันในเกมเดียว — แข่งกระดานตัดสินเพิ่มเติม / รอคำตัดสินคณะกรรมการ'
+          }</span>`
+        : ''
+    }`;
+}
+
 function renderFinalsTab(panel, div, standings) {
   if (!Array.isArray(div.finals.tiebreakGames) || div.finals.tiebreakGames.length === 0) {
     div.finals.tiebreakGames = [{ gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 }];
@@ -1721,75 +1764,21 @@ function renderFinalsTab(panel, div, standings) {
   const teamMap = new Map(div.teams.map((t) => [t.id, t]));
   const tA = teamMap.get(f.teamAId);
   const tB = teamMap.get(f.teamBId);
-  const champ = teamMap.get(f.championId);
-  const runner = teamMap.get(f.runnerUpId);
-  const provChamp = teamMap.get(f.provisionalWinnerId);
-  const third = teamMap.get(f.thirdPlaceId);
 
   const teamOptions = (selectedId) =>
     div.teams
       .map((t) => `<option value="${esc(t.id)}" ${t.id === selectedId ? 'selected' : ''}>${esc(t.code)} ${esc(t.name)} (${esc(t.school || '-')})</option>`)
       .join('');
 
-  const formatLabel =
-    f.finalsGamesCount === 1
-      ? 'แบบ 1 เกมตัดสิน (ตามระเบียบข้อ 2.5)'
-      : 'แบบ 2 เกมรวมแต้ม + กระดานตัดสินเมื่อเสมอ (ตามระเบียบข้อ 7.1–7.5)';
-
   panel.innerHTML = `
-    ${
-      !f.formatConfirmed
-        ? `<div class="alert alert-warning">
-            <div>
-              <strong>ต้องยืนยันรูปแบบรอบชิงกับคณะกรรมการก่อนประกาศผล:</strong>
-              ในระเบียบข้อ 2.5 ระบุชิง 1 เกม แต่ข้อ 7.1–7.5 ระบุชิง 2 เกมรวมแต้ม ปัจจุบันตั้งค่าชั่วคราวเป็น <strong>${esc(formatLabel)}</strong> (ระบบจะยังไม่ประกาศแชมป์อย่างเป็นทางการจนกว่ากรรมการจะกดยืนยัน)
-            </div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              <input class="input input-sm" id="in-confirm-by" style="width:170px;" placeholder="ชื่อกรรมการผู้ยืนยัน" value="${esc(div.rules.finalsConfirmedBy || '')}" />
-              <button class="btn btn-accent btn-sm" id="btn-confirm-finals-format" type="button">ยืนยันรูปแบบนี้</button>
-            </div>
-          </div>`
-        : `<div class="alert alert-success">
-            <div>
-              <strong>ยืนยันรูปแบบรอบชิงแล้ว:</strong> ${esc(formatLabel)} • ยืนยันโดย <strong>${esc(div.rules.finalsConfirmedBy || 'คณะกรรมการ')}</strong>
-              ${div.rules.finalsConfirmedAt ? `(${new Date(div.rules.finalsConfirmedAt).toLocaleString('th-TH')})` : ''}
-            </div>
-            <button class="btn btn-outline btn-sm" id="btn-unconfirm-finals-format" type="button">ปลดล็อกเพื่อเปลี่ยนรูปแบบ</button>
-          </div>`
-    }
-
     ${
       f.invalidSameTeam
         ? `<div class="alert alert-danger"><strong>ข้อผิดพลาด:</strong> ห้ามเลือกทีมฝั่ง A และฝั่ง B เป็นทีมเดียวกัน กรุณาเลือกคู่ชิงที่ถูกต้องค่ะ</div>`
         : ''
     }
 
-    <div class="podium-grid">
-      <div class="podium-card podium-1">
-        <div class="podium-medal" style="color:#B45309;">🏆 ชนะเลิศ (Champion)</div>
-        <div class="podium-team">
-          ${
-            champ
-              ? `${esc(champ.code)} ${esc(champ.name)}`
-              : provChamp && !f.formatConfirmed
-              ? `รอยืนยันกติกา (ผลเบื้องต้น: ${esc(provChamp.name)})`
-              : 'รอผลรอบชิงชนะเลิศ'
-          }
-        </div>
-        <div class="podium-school">${champ ? esc(champ.school || '-') : '-'}</div>
-        ${champ && f.allMainGamesDone ? `<div style="margin-top:6px;"><span class="badge badge-gold mono">รวม ${f.championId === f.teamAId ? `${f.totalA} - ${f.totalB}` : `${f.totalB} - ${f.totalA}`}</span></div>` : ''}
-      </div>
-      <div class="podium-card podium-2">
-        <div class="podium-medal" style="color:#475569;">🥈 รองชนะเลิศอันดับ 1</div>
-        <div class="podium-team">${runner ? `${esc(runner.code)} ${esc(runner.name)}` : 'รอผลรอบชิงชนะเลิศ'}</div>
-        <div class="podium-school">${runner ? esc(runner.school || '-') : '-'}</div>
-        ${runner && f.allMainGamesDone ? `<div style="margin-top:6px;"><span class="badge badge-gray mono">รวม ${f.runnerUpId === f.teamAId ? `${f.totalA} - ${f.totalB}` : `${f.totalB} - ${f.totalA}`}</span></div>` : ''}
-      </div>
-      <div class="podium-card podium-3">
-        <div class="podium-medal" style="color:#92400E;">🥉 รองชนะเลิศอันดับ 2 (อันดับ 3 รอบคัดเลือก)</div>
-        <div class="podium-team">${third ? `${esc(third.code)} ${esc(third.name)}` : 'รอผลรอบคัดเลือก'}</div>
-        <div class="podium-school">${third ? esc(third.school || '-') : '-'}</div>
-      </div>
+    <div class="podium-grid" id="finals-podium">
+      ${renderFinalsPodiumInner(f, teamMap)}
     </div>
 
     <div class="card">
@@ -1797,7 +1786,7 @@ function renderFinalsTab(panel, div, standings) {
         <h2 class="card-title">การแข่งขันรอบชิงชนะเลิศ (อันดับ 1 พบ อันดับ 2)</h2>
         <div style="display:flex;align-items:center;gap:8px;">
           <label style="font-size:13px;font-weight:600;color:var(--color-text-muted);">รูปแบบรอบชิง:</label>
-          <select class="select input-sm" id="sel-finals-games" style="width:auto;" ${f.formatConfirmed ? 'disabled title="กดปลดล็อกด้านบนหากต้องการเปลี่ยนรูปแบบ"' : ''}>
+          <select class="select input-sm" id="sel-finals-games" style="width:auto;">
             <option value="2" ${Number(div.rules.finalsGames) === 2 ? 'selected' : ''}>2 เกมรวมแต้ม + Tiebreak (ข้อ 7.1–7.5)</option>
             <option value="1" ${Number(div.rules.finalsGames) === 1 ? 'selected' : ''}>1 เกมตัดสิน (ข้อ 2.5)</option>
           </select>
@@ -1825,7 +1814,7 @@ function renderFinalsTab(panel, div, standings) {
               .map((g, idx) => {
                 const gr = f.gameResults[idx];
                 return `
-                  <div class="match-card ${gr.completed ? 'completed' : ''}">
+                  <div class="match-card ${gr.completed ? 'completed' : ''}" data-fgame-card="${idx}">
                     <div class="board-num"><small>ชิง</small><span>G${idx + 1}</span></div>
                     <div class="team-side right">
                       <div class="team-name">${esc(tA?.name || '-')}</div>
@@ -1846,7 +1835,7 @@ function renderFinalsTab(panel, div, standings) {
                       <div class="team-name">${esc(tB?.name || '-')}</div>
                       <div class="team-sub">${esc(tB?.school || '')}</div>
                     </div>
-                    <div class="match-summary">
+                    <div class="match-summary" data-fgame-summary="${idx}">
                       ${
                         gr.completed
                           ? `<span class="badge badge-green">สุทธิ ${gr.netA} - ${gr.netB}</span>`
@@ -1858,22 +1847,8 @@ function renderFinalsTab(panel, div, standings) {
               .join('')}
           </div>
 
-          <div class="alert alert-info" style="margin-top:16px;">
-            <div>
-              <strong>${f.finalsGamesCount === 1 ? 'ผลคะแนนรอบชิง (1 เกม):' : `ผลรวมแต้มรอบชิง (${f.finalsGamesCount} เกม):`}</strong>
-              ${esc(tA?.name || 'ฝั่ง A')} <span class="mono" style="font-size:18px;font-weight:800;">${f.totalA}</span>
-              —
-              <span class="mono" style="font-size:18px;font-weight:800;">${f.totalB}</span> ${esc(tB?.name || 'ฝั่ง B')}
-            </div>
-            ${
-              f.needsTiebreak
-                ? `<span class="badge badge-red">${
-                    f.finalsGamesCount === 2
-                      ? 'ผลรวมเสมอกัน! แข่งต่อกระดานตัดสิน (ข้อ 7.5)'
-                      : 'ผลเสมอกันในเกมเดียว — แข่งกระดานตัดสินเพิ่มเติม / รอคำตัดสินคณะกรรมการ'
-                  }</span>`
-                : ''
-            }
+          <div class="alert alert-info" id="finals-total-bar" style="margin-top:16px;">
+            ${renderFinalsTotalBarInner(f, tA, tB)}
           </div>
 
           ${
@@ -1884,7 +1859,7 @@ function renderFinalsTab(panel, div, standings) {
                 .map((tb, tbIdx) => {
                   const tbr = f.tbResults[tbIdx] || { completed: false };
                   return `
-                  <div class="match-card ${tbr.completed ? 'completed' : ''}" style="border-color:var(--color-accent);background:#FFFBEB;">
+                  <div class="match-card ${tbr.completed ? 'completed' : ''}" data-ftb-card="${tbIdx}" style="border-color:var(--color-accent);background:#FFFBEB;">
                     <div class="board-num" style="background:#FEF3C7;"><small>ตัดสิน</small><span>TB${tbIdx + 1}</span></div>
                     <div class="team-side right"><div class="team-name">${esc(tA?.name || '-')}</div></div>
                     <div class="score-center">
@@ -1899,7 +1874,7 @@ function renderFinalsTab(panel, div, standings) {
                       </div>
                     </div>
                     <div class="team-side"><div class="team-name">${esc(tB?.name || '-')}</div></div>
-                    <div class="match-summary">
+                    <div class="match-summary" data-ftb-summary="${tbIdx}">
                       ${
                         tbr.completed
                           ? tbr.netA === tbr.netB
@@ -1929,23 +1904,6 @@ function renderFinalsTab(panel, div, standings) {
     </div>
   `;
 
-  document.getElementById('btn-confirm-finals-format')?.addEventListener('click', () => {
-    const by = document.getElementById('in-confirm-by')?.value.trim() || 'คณะกรรมการจัดการแข่งขัน';
-    div.rules.finalsFormatConfirmed = true;
-    div.rules.finalsConfirmedBy = by;
-    div.rules.finalsConfirmedAt = new Date().toISOString();
-    persistState();
-    showToast(`ยืนยันรูปแบบรอบชิง (${formatLabel}) โดย ${by} แล้วค่ะ`, 'success');
-    renderAll();
-  });
-
-  document.getElementById('btn-unconfirm-finals-format')?.addEventListener('click', () => {
-    if (!confirm('ต้องการปลดล็อกเพื่อเปลี่ยนรูปแบบรอบชิงชนะเลิศใช่ไหมคะ?')) return;
-    div.rules.finalsFormatConfirmed = false;
-    persistState();
-    renderAll();
-  });
-
   document.getElementById('sel-finals-games')?.addEventListener('change', (e) => {
     const nextVal = Number(e.target.value);
     if (hasFinalsScores(div)) {
@@ -1956,9 +1914,8 @@ function renderFinalsTab(panel, div, standings) {
       clearFinalsScores(div);
     }
     div.rules.finalsGames = nextVal;
-    div.rules.finalsFormatConfirmed = false;
     persistState();
-    showToast('เปลี่ยนรูปแบบรอบชิงแล้ว กรุณากดยืนยันกับคณะกรรมการก่อนประกาศผลค่ะ', 'info');
+    showToast(`เปลี่ยนรูปแบบรอบชิงเป็น ${nextVal === 1 ? '1 เกมตัดสิน' : '2 เกมรวมแต้ม'} เรียบร้อยค่ะ`, 'success');
     renderAll();
   });
 
@@ -1986,20 +1943,63 @@ function renderFinalsTab(panel, div, standings) {
   document.getElementById('sel-final-a')?.addEventListener('change', (e) => handleTeamChange('A', e.target));
   document.getElementById('sel-final-b')?.addEventListener('change', (e) => handleTeamChange('B', e.target));
 
+  let prevNeedsTiebreak = f.needsTiebreak;
+  let prevTbStillTied = f.tbStillTied;
+
+  const updateFinalsLiveInPlace = () => {
+    const nf = evaluateFinals(div);
+    const pod = document.getElementById('finals-podium');
+    if (pod) pod.innerHTML = renderFinalsPodiumInner(nf, teamMap);
+    const bar = document.getElementById('finals-total-bar');
+    if (bar) bar.innerHTML = renderFinalsTotalBarInner(nf, tA, tB);
+
+    nf.gameResults.forEach((gr, idx) => {
+      const card = panel.querySelector(`[data-fgame-card="${idx}"]`);
+      const sum = panel.querySelector(`[data-fgame-summary="${idx}"]`);
+      if (card) card.classList.toggle('completed', gr.completed);
+      if (sum) {
+        sum.innerHTML = gr.completed
+          ? `<span class="badge badge-green">สุทธิ ${gr.netA} - ${gr.netB}</span>`
+          : `<span class="badge badge-gray">รอคะแนน</span>`;
+      }
+    });
+
+    nf.tbResults.forEach((tbr, tbIdx) => {
+      const card = panel.querySelector(`[data-ftb-card="${tbIdx}"]`);
+      const sum = panel.querySelector(`[data-ftb-summary="${tbIdx}"]`);
+      if (card) card.classList.toggle('completed', tbr.completed);
+      if (sum) {
+        sum.innerHTML = tbr.completed
+          ? tbr.netA === tbr.netB
+            ? `<span class="badge badge-red">เสมอ ${tbr.netA} - ${tbr.netB}</span>`
+            : `<span class="badge badge-green">ตัดสิน ${tbr.netA} - ${tbr.netB}</span>`
+          : `<span class="badge badge-gold">กระดานตัดสิน ${tbIdx + 1}</span>`;
+      }
+    });
+
+    persistState();
+
+    // Only re-render full tab if tiebreak section visibility toggled
+    if (nf.needsTiebreak !== prevNeedsTiebreak || nf.tbStillTied !== prevTbStillTied) {
+      prevNeedsTiebreak = nf.needsTiebreak;
+      prevTbStillTied = nf.tbStillTied;
+      renderMain();
+    }
+  };
+
   panel.querySelectorAll('[data-fgame]').forEach((inp) => {
-    inp.addEventListener('change', () => {
+    inp.addEventListener('input', () => {
       const idx = Number(inp.dataset.fgame);
       const field = inp.dataset.ffield;
       if (!div.finals.games[idx]) div.finals.games[idx] = { gameNumber: idx + 1, rawA: null, rawB: null, overA: 0, overB: 0 };
       div.finals.games[idx][field] =
         field.startsWith('raw') ? (inp.value === '' ? null : Number(inp.value)) : Math.max(0, Number(inp.value || 0));
-      persistState();
-      renderAll();
+      updateFinalsLiveInPlace();
     });
   });
 
   panel.querySelectorAll('[data-ftb]').forEach((inp) => {
-    inp.addEventListener('change', () => {
+    inp.addEventListener('input', () => {
       const tbIdx = Number(inp.dataset.ftbIdx || 0);
       const field = inp.dataset.ftb;
       if (!div.finals.tiebreakGames[tbIdx]) {
@@ -2007,8 +2007,7 @@ function renderFinalsTab(panel, div, standings) {
       }
       div.finals.tiebreakGames[tbIdx][field] =
         field.startsWith('raw') ? (inp.value === '' ? null : Number(inp.value)) : Math.max(0, Number(inp.value || 0));
-      persistState();
-      renderAll();
+      updateFinalsLiveInPlace();
     });
   });
 
@@ -3026,13 +3025,10 @@ function printStandingsSheet(div, standings) {
     Number(div.rules.finalsGames) === 1
       ? 'รอบชิง 1 เกม (ข้อ 2.5)'
       : 'รอบชิง 2 เกมรวมแต้ม + Tiebreak (ข้อ 7.1–7.5)';
-  const confirmText = div.rules.finalsFormatConfirmed
-    ? `ยืนยันแล้วโดย ${div.rules.finalsConfirmedBy || 'คณะกรรมการ'}`
-    : 'ยังไม่ยืนยันรูปแบบรอบชิง';
   area.innerHTML = `
     <h1>${esc(state.tournamentName)} — ${esc(div.name)}</h1>
     <div class="print-meta">
-      ตารางสรุปอันดับคะแนนสะสมอย่างเป็นทางการ (หลังจบเกมที่ ${div.rounds.length} / ${div.rules.qualifyingRounds}) • ${esc(formatText)} (${esc(confirmText)}) • พิมพ์เมื่อ ${new Date().toLocaleString('th-TH')}
+      ตารางสรุปอันดับคะแนนสะสมอย่างเป็นทางการ (หลังจบเกมที่ ${div.rounds.length} / ${div.rules.qualifyingRounds}) • ${esc(formatText)} • พิมพ์เมื่อ ${new Date().toLocaleString('th-TH')}
     </div>
     <table>
       <thead>

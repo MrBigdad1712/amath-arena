@@ -7,6 +7,7 @@ import {
   generateNextRound,
   generateRoundRobinSchedule,
   evaluateFinals,
+  analyzeGibsonize,
   createId,
 } from './public/engine.js';
 
@@ -192,4 +193,104 @@ console.log('Running A-Math Arena Engine P0 Test Suite...\n');
   console.log('✓ Test 7 passed: Round 1 physical lot draw (1-2, 3-4, odd Bye & duplicate guard)');
 }
 
-console.log('\nAll 7 A-Math Engine tests passed 100%!');
+// Helper to construct 4 completed rounds yielding controlled standings
+function makeDivAfter4Rounds(teamCount, scoresPerRound) {
+  const st = createInitialState();
+  const div = st.divisions[0];
+  div.teams = makeTestTeams(teamCount, 'G');
+  for (let r = 1; r <= 4; r++) {
+    const matches = scoresPerRound[r - 1].map(([aIdx, bIdx, rawA, rawB], idx) => ({
+      id: `m_${r}_${idx}`,
+      table: idx + 1,
+      teamAId: div.teams[aIdx].id,
+      teamBId: bIdx === null ? null : div.teams[bIdx].id,
+      rawA,
+      rawB,
+      overA: 0,
+      overB: 0,
+      isBye: bIdx === null,
+      isRematch: false,
+    }));
+    div.rounds.push({ roundNumber: r, mode: r === 1 ? 'random' : 'koth', maxSpread: 250, matches });
+  }
+  return div;
+}
+
+// Test 8: Round 5 Gibsonize (standard pair_non_contender) — Rank 1 clinches Top 2 -> pulled out so Rank 2 vs Rank 3 on Board 1!
+{
+  // 6 teams, after 4 rounds:
+  // T0: 4W (8 pts, +700) — clinched vs T2 (6 pts, +250): 700 - 250 = 450 > 2*200 (400)!
+  // T1: 3W1L (6 pts, +300) — fighting for 2nd!
+  // T2: 3W1L (6 pts, +250) — fighting for 2nd!
+  // T3: 2W2L (4 pts, +50)  — still can tie T2 for 3rd!
+  // T4: 0W4L (0 pts, -600) — non-contender!
+  // T5: 0W4L (0 pts, -700) — non-contender!
+  const div = makeDivAfter4Rounds(6, [
+    [[0, 4, 450, 250], [1, 5, 450, 250], [2, 3, 400, 300]],
+    [[0, 5, 450, 250], [1, 4, 450, 250], [2, 3, 400, 300]],
+    [[0, 1, 450, 300], [2, 4, 400, 300], [3, 5, 450, 300]],
+    [[0, 2, 400, 250], [1, 5, 450, 400], [3, 4, 400, 300]],
+  ]);
+  const stand4 = calculateStandings(div);
+  assert.equal(stand4[0].teamId, div.teams[0].id);
+  assert.equal(stand4[0].matchPoints, 8);
+  assert.equal(stand4[0].cappedSpread, 700);
+  assert.equal(stand4[2].matchPoints, 6);
+  assert.equal(stand4[2].cappedSpread, 150);
+
+  const info = analyzeGibsonize(div, 5);
+  assert.equal(info.gibsonTeams.length, 1, 'Exactly Rank 1 should be Gibsonized');
+  assert.equal(info.gibsonTeams[0].teamId, div.teams[0].id);
+  assert.ok(info.nonContenders.length >= 2, 'Bottom 0-4 teams are mathematically out of contention');
+
+  const r5 = generateNextRound(div);
+  assert.equal(r5.roundNumber, 5);
+  assert.equal(r5.gibsonApplied, true);
+  // Board 1 must be Rank 2 vs Rank 3 (the live battle for Finals!)
+  const b1Ids = new Set([r5.matches[0].teamAId, r5.matches[0].teamBId]);
+  assert.ok(b1Ids.has(stand4[1].teamId) && b1Ids.has(stand4[2].teamId), 'Board 1 must pair Rank 2 vs Rank 3');
+  // Gibsonized match must contain T0 paired with a non-contender (NOT Rank 2 or Rank 3)
+  const gMatch = r5.matches.find((m) => m.isGibson);
+  assert.ok(gMatch && !gMatch.isBye, 'Standard Gibsonize pairs Rank 1 vs non-contender');
+  const gPair = new Set([gMatch.teamAId, gMatch.teamBId]);
+  assert.ok(gPair.has(div.teams[0].id));
+  assert.ok(gPair.has(div.teams[4].id) || gPair.has(div.teams[5].id), 'Opponent must be a non-contender');
+  console.log('✓ Test 8 passed: Round 5 Gibsonize pulls clinched Rank 1 to non-contender & pairs Rank 2 vs Rank 3 on Board 1');
+}
+
+// Test 9: Exact boundary check (spread gap == 2 * M5 = 400 must NOT Gibsonize because a tie is still possible!)
+{
+  const div = makeDivAfter4Rounds(6, [
+    [[0, 4, 400, 250], [1, 5, 450, 250], [2, 3, 400, 300]],
+    [[0, 5, 400, 250], [1, 4, 450, 250], [2, 3, 400, 300]],
+    [[0, 1, 400, 300], [2, 4, 400, 300], [3, 5, 450, 300]],
+    [[0, 2, 400, 250], [1, 5, 450, 400], [3, 4, 400, 300]],
+  ]);
+  // T0: 8 pts, +550 (150+150+100+150); T2: 6 pts, +150 (100+100+100-150) -> diff = exactly 400 == 2 * 200!
+  const stand4 = calculateStandings(div);
+  assert.equal(stand4[0].cappedSpread - stand4[2].cappedSpread, 400);
+  const info = analyzeGibsonize(div, 5);
+  assert.equal(info.gibsonTeams.length, 0, 'Exact 2*M5 gap can still tie so must NOT Gibsonize');
+  console.log('✓ Test 9 passed: Exact 2*MaxSpread tie boundary does NOT falsely trigger Gibsonize');
+}
+
+// Test 10: Round 5 Gibsonize 'gibson_bye' style on odd 7-team field (1 Gibson BYE leaves 6 even teams = 0 extra Byes!)
+{
+  const div = makeDivAfter4Rounds(7, [
+    [[0, 4, 450, 250], [1, 5, 450, 250], [2, 3, 400, 300], [6, null, null, null]],
+    [[0, 5, 450, 250], [1, 4, 450, 250], [2, 6, 400, 300], [3, null, null, null]],
+    [[0, 1, 450, 300], [2, 4, 400, 300], [3, 6, 450, 300], [5, null, null, null]],
+    [[0, 2, 450, 250], [1, 6, 450, 350], [3, 5, 450, 300], [4, null, null, null]],
+  ]);
+  div.rules.gibsonizeStyle = 'gibson_bye';
+  const r5 = generateNextRound(div);
+  assert.equal(r5.gibsonApplied, true);
+  const byes = r5.matches.filter((m) => m.isBye);
+  assert.equal(byes.length, 1, '1 Gibson BYE on 7 teams leaves 6 active teams -> zero extra normal Byes');
+  assert.equal(byes[0].isGibson, true);
+  assert.equal(byes[0].teamAId, div.teams[0].id);
+  assert.equal(r5.matches.filter((m) => !m.isBye).length, 3, 'Remaining 6 active teams form 3 clean playing boards');
+  console.log('✓ Test 10 passed: Round 5 Gibson BYE mode on odd 7-team field leaves clean even active boards');
+}
+
+console.log('\nAll 10 A-Math Engine tests passed 100%!');

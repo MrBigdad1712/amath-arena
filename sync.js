@@ -5,10 +5,10 @@
 // 3. GitHub Gist Cloud Sync (fallback)
 // 4. Zero-config Instant Snapshot URL (offline/quick share)
 
-import { CLOUD_CONFIG } from './config.js';
+import { CLOUD_CONFIG } from './config.js?v=20261201b';
 
 const SYNC_CONFIG_KEY = 'amath_sync_config_v2';
-const ADMIN_PIN_SESSION_KEY = 'amath_admin_pin_session';
+const ADMIN_PIN_KEY = 'amath_admin_pin_saved_v1';
 
 export function loadSyncConfig() {
   let saved = {};
@@ -34,7 +34,7 @@ export function saveSyncConfig(cfg) {
 
 export function getSessionAdminPin() {
   try {
-    return sessionStorage.getItem(ADMIN_PIN_SESSION_KEY) || '';
+    return localStorage.getItem(ADMIN_PIN_KEY) || sessionStorage.getItem('amath_admin_pin_session') || '';
   } catch {
     return '';
   }
@@ -42,8 +42,13 @@ export function getSessionAdminPin() {
 
 export function setSessionAdminPin(pin) {
   try {
-    if (pin) sessionStorage.setItem(ADMIN_PIN_SESSION_KEY, pin);
-    else sessionStorage.removeItem(ADMIN_PIN_SESSION_KEY);
+    if (pin) {
+      localStorage.setItem(ADMIN_PIN_KEY, pin);
+      sessionStorage.setItem('amath_admin_pin_session', pin);
+    } else {
+      localStorage.removeItem(ADMIN_PIN_KEY);
+      sessionStorage.removeItem('amath_admin_pin_session');
+    }
   } catch {
     // ignore
   }
@@ -110,7 +115,8 @@ export async function fetchFromSupabase(cfg) {
     exists: rows.length > 0,
     tournamentName: meta?.name || 'การแข่งขัน A-Math (ต่อสมการคณิตศาสตร์)',
     updatedAt: meta?.updated_at || (rows[0]?.updated_at || new Date().toISOString()),
-    divisions: rows.map((r) => r.data).filter(Boolean),
+    divisions: rows.map((r) => ({ ...r.data, _cloudUpdatedAt: r.updated_at })).filter(Boolean),
+    rowUpdatedMap: Object.fromEntries(rows.map((r) => [r.id, r.updated_at])),
   };
 }
 

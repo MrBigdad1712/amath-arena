@@ -20,6 +20,14 @@ import {
 import {
   loadSyncConfig,
   saveSyncConfig,
+  getSessionAdminPin,
+  setSessionAdminPin,
+  isSupabaseConfigured,
+  verifySupabasePin,
+  fetchFromSupabase,
+  upsertDivisionToSupabase,
+  deleteDivisionFromSupabase,
+  changeSupabasePin,
   detectLocalServer,
   pushToLocalServer,
   fetchFromLocalServer,
@@ -40,6 +48,8 @@ let standingsSearch = '';
 let localServerOnline = false;
 let localServerInfo = null;
 let syncCfg = loadSyncConfig();
+let adminPin = getSessionAdminPin();
+let supabaseOnline = false;
 let lastSyncedUrl = '';
 let isViewerMode = false;
 let viewerTab = 'pairings';
@@ -103,7 +113,9 @@ function loadState() {
 }
 
 let autoPushTimeout = null;
-function persistState(triggerSync = true) {
+let pinPromptShown = false;
+
+function persistState(triggerSync = true, syncAllDivisions = false) {
   state.updatedAt = new Date().toISOString();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -114,15 +126,69 @@ function persistState(triggerSync = true) {
   if (triggerSync) {
     clearTimeout(autoPushTimeout);
     autoPushTimeout = setTimeout(async () => {
+      // 1. Supabase Cloud Auto-Save (per-division row so Primary & Secondary never overwrite each other!)
+      if (isSupabaseConfigured(syncCfg)) {
+        if (!adminPin) {
+          updateSyncStatusLabel('สำรองในเครื่องแล้ว • ใส่ PIN กรรมการเพื่อซิงค์ Cloud');
+          if (!pinPromptShown) {
+            pinPromptShown = true;
+            showToast('กรุณากดปุ่ม "เข้าสู่โหมดกรรมการ (PIN)" มุมขวาบนเพื่อบันทึกขึ้นฐานข้อมูลกลางค่ะ', 'info');
+          }
+        } else {
+          try {
+            updateSyncStatusLabel('กำลังบันทึกขึ้น Cloud...');
+            if (syncAllDivisions) {
+              for (let i = 0; i < state.divisions.length; i++) {
+                await upsertDivisionToSupabase(syncCfg, adminPin, state.divisions[i], i, state.tournamentName);
+              }
+            } else {
+              const div = getActiveDivision();
+              const idx = Math.max(0, state.divisions.findIndex((d) => d.id === div.id));
+              await upsertDivisionToSupabase(syncCfg, adminPin, div, idx, state.tournamentName);
+            }
+            supabaseOnline = true;
+            updateSyncStatusLabel('ซิงค์ฐานข้อมูลกลาง Cloud แล้ว ✓');
+          } catch (err) {
+            if (err.message === 'INVALID_PIN') {
+              adminPin = '';
+              setSessionAdminPin('');
+              updateAdminPinButton();
+              showToast('รหัส PIN กรรมการไม่ถูกต้อง กรุณากรอกใหม่อีกครั้งค่ะ', 'error');
+              openAdminPinModal();
+            } else {
+              updateSyncStatusLabel('ออฟไลน์ (สำรองในเครื่องแล้ว จะซิงค์เมื่อเน็ตมา)');
+            }
+          }
+        }
+      }
+      // 2. Local LAN Server fallback
       if (localServerOnline) {
         try {
           await pushToLocalServer(state);
-          updateSyncStatusLabel('ซิงค์เซิร์ฟเวอร์ LAN สดแล้ว');
+          if (!isSupabaseConfigured(syncCfg)) updateSyncStatusLabel('ซิงค์เซิร์ฟเวอร์ LAN สดแล้ว');
         } catch {
           // ignore
         }
       }
-    }, 400);
+    }, 450);
+  }
+}
+
+function updateAdminPinButton() {
+  const btn = document.getElementById('btn-admin-pin');
+  const lbl = document.getElementById('btn-admin-pin-label');
+  if (!btn || !lbl) return;
+  if (!isSupabaseConfigured(syncCfg)) {
+    btn.style.display = 'none';
+    return;
+  }
+  btn.style.display = 'inline-flex';
+  if (adminPin) {
+    btn.className = 'btn btn-success btn-sm';
+    lbl.textContent = 'กรรมการออนไลน์ ✓';
+  } else {
+    btn.className = 'btn btn-ghost-light btn-sm';
+    lbl.textContent = 'เข้าสู่โหมดกรรมการ (PIN)';
   }
 }
 
@@ -137,7 +203,11 @@ function updateSyncStatusLabel(customText = null) {
     hour: '2-digit',
     minute: '2-digit',
   });
-  if (localServerOnline) {
+  if (isSupabaseConfigured(syncCfg)) {
+    el.textContent = adminPin
+      ? `ฐานข้อมูลกลาง Supabase (Auto-Save) • อัปเดต ${timeStr}`
+      : `ฐานข้อมูลกลาง Supabase (อ่านอย่างเดียว — ใส่ PIN เพื่อซิงค์) • ${timeStr}`;
+  } else if (localServerOnline) {
     el.textContent = `โหมด LAN Live Server • อัปเดต ${timeStr}`;
   } else if (syncCfg.gistId) {
     el.textContent = `เชื่อม Cloud Live (Gist) แล้ว • บันทึกในเครื่อง ${timeStr}`;
@@ -188,38 +258,66 @@ async function init() {
   }
 
   // Organizer Mode
+  // 1. Load latest state from Supabase Cloud if configured (survives refresh & switching devices!)
+  if (isSupabaseConfigured(syncCfg)) {
+    try {
+      const cloud = await fetchFromSupabase(syncCfg);
+      supabaseOnline = true;
+      if (cloud.exists && cloud.divisions.length > 0) {
+        const prevActive = state.activeDivisionId;
+        state.tournamentName = cloud.tournamentName;
+        state.updatedAt = cloud.updatedAt;
+        state.divisions = cloud.divisions;
+        if (!state.divisions.some((d) => d.id === prevActive)) {
+          state.activeDivisionId = state.divisions[0].id;
+        }
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        } catch {
+          // ignore
+        }
+      }
+    } catch (err) {
+      supabaseOnline = false;
+      console.warn('Supabase init fetch skipped:', err.message);
+    }
+  }
+
   const firstDiv = getActiveDivision();
   if (firstDiv.teams.length === 0) activeTab = 'teams';
 
-  try {
-    const res = await fetch('/api/health', { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.ok && data.service === 'amath-arena') {
-        localServerOnline = true;
-        localServerInfo = data;
-        // Load from server if local storage is empty
-        if (!localStorage.getItem(STORAGE_KEY)) {
-          try {
-            const remote = await fetchFromLocalServer();
-            if (remote && remote.divisions) state = remote;
-          } catch {
-            // none yet
+  if (!isSupabaseConfigured(syncCfg)) {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.ok && data.service === 'amath-arena') {
+          localServerOnline = true;
+          localServerInfo = data;
+          if (!localStorage.getItem(STORAGE_KEY)) {
+            try {
+              const remote = await fetchFromLocalServer();
+              if (remote && remote.divisions) state = remote;
+            } catch {
+              // none yet
+            }
+          } else {
+            pushToLocalServer(state).catch(() => {});
           }
-        } else {
-          pushToLocalServer(state).catch(() => {});
         }
       }
+    } catch {
+      localServerOnline = false;
     }
-  } catch {
-    localServerOnline = false;
   }
 
   bindGlobalEvents();
+  updateAdminPinButton();
   renderAll();
 }
 
 function bindGlobalEvents() {
+  document.getElementById('btn-admin-pin')?.addEventListener('click', openAdminPinModal);
   document.getElementById('btn-open-clock').addEventListener('click', openClockModal);
   document.getElementById('btn-open-projector').addEventListener('click', openProjector);
   document.getElementById('btn-open-share').addEventListener('click', openShareModal);
@@ -1402,12 +1500,49 @@ function renderSettingsTab(panel, div) {
 
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">ระบบแชร์ผลสดออนไลน์ (Live Cloud Sync ผ่าน GitHub Gist)</h2>
-        <button class="btn btn-accent btn-sm" id="btn-sync-gist-now" type="button">อัปเดตผลขึ้นออนไลน์ตอนนี้</button>
+        <h2 class="card-title">ฐานข้อมูลกลาง Cloud (Supabase — รีเฟรช/เปลี่ยนเครื่องไม่หาย + ดูผลสด Real-time)</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" id="btn-sb-pull" type="button" ${!isSupabaseConfigured(syncCfg) ? 'disabled' : ''}>ดึงข้อมูลล่าสุดจาก Cloud</button>
+          <button class="btn btn-primary btn-sm" id="btn-sb-save-connect" type="button">บันทึก &amp; เชื่อมต่อ Supabase</button>
+        </div>
       </div>
       <div class="card-body">
         <p style="margin-top:0;font-size:13.5px;color:var(--color-text-muted);">
-          เปิดใช้งานเพื่อให้เด็กและครูสแกน <strong>QR Code เดิมอันเดียวตลอดทั้งงาน</strong> ดูตารางอันดับและเลขโต๊ะแข่งสด ๆ จากมือถือ 4G/5G ได้ทันที (Token เก็บไว้เฉพาะในเบราว์เซอร์เครื่องกรรมการเท่านั้น ไม่ถูกเปิดเผยให้ผู้ชม)
+          แยกเก็บข้อมูล <strong>1 แถวต่อ 1 รุ่นแข่งขัน</strong> ทำให้กรรมการรุ่นประถมและมัธยมเปิดช่วยกันกรอกคะแนนพร้อมกัน 2 เครื่องได้โดยข้อมูลไม่ทับกัน และเด็ก/ครูสแกน QR เดิมอันเดียวดูผลสดได้ทันที (ล็อกการแก้ไขด้วยรหัส PIN กรรมการฝั่งเซิร์ฟเวอร์)
+        </p>
+        <div class="form-grid" style="margin-bottom:14px;">
+          <div class="field">
+            <label>Supabase Project URL</label>
+            <input class="input mono" id="set-sb-url" placeholder="https://xxxxx.supabase.co" value="${esc(syncCfg.supabaseUrl || '')}" />
+          </div>
+          <div class="field">
+            <label>Supabase Anon Key (Public)</label>
+            <input class="input mono" id="set-sb-key" placeholder="eyJhbGciOi..." value="${esc(syncCfg.supabaseAnonKey || '')}" />
+          </div>
+          <div class="field" style="max-width:160px;">
+            <label>รหัสงานแข่ง (ID)</label>
+            <input class="input mono" id="set-sb-tid" value="${esc(syncCfg.tournamentId || 'default')}" />
+          </div>
+        </div>
+        ${
+          isSupabaseConfigured(syncCfg)
+            ? `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-top:10px;border-top:1px solid var(--color-border-soft);">
+                <button class="btn btn-accent btn-sm" id="btn-sb-push-all" type="button">ซิงค์ข้อมูลทุกรุ่นขึ้น Cloud ตอนนี้</button>
+                <button class="btn btn-outline btn-sm" id="btn-sb-change-pin" type="button">เปลี่ยนรหัส PIN กรรมการ</button>
+              </div>`
+            : ''
+        }
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">ทางเลือกสำรอง: แชร์ผลสดผ่าน GitHub Gist</h2>
+        <button class="btn btn-outline btn-sm" id="btn-sync-gist-now" type="button">อัปเดตขึ้น GitHub Gist</button>
+      </div>
+      <div class="card-body">
+        <p style="margin-top:0;font-size:13.5px;color:var(--color-text-muted);">
+          ใช้ในกรณีที่ยังไม่ได้ผูก Supabase (Token เก็บเฉพาะในเบราว์เซอร์เครื่องกรรมการเท่านั้น ไม่ถูกเปิดเผยให้ผู้ชม)
         </p>
         <div class="form-grid">
           <div class="field">
@@ -1475,6 +1610,70 @@ function renderSettingsTab(panel, div) {
     renderAll();
   });
 
+  document.getElementById('btn-sb-save-connect')?.addEventListener('click', async () => {
+    const url = document.getElementById('set-sb-url').value.trim().replace(/\/+$/, '');
+    const key = document.getElementById('set-sb-key').value.trim();
+    const tid = document.getElementById('set-sb-tid').value.trim() || 'default';
+    syncCfg = { ...syncCfg, supabaseUrl: url, supabaseAnonKey: key, tournamentId: tid };
+    saveSyncConfig(syncCfg);
+    updateAdminPinButton();
+
+    if (!isSupabaseConfigured(syncCfg)) {
+      showToast('ล้างค่า Supabase แล้ว กลับไปใช้บันทึกในเครื่องค่ะ', 'info');
+      renderAll();
+      return;
+    }
+
+    try {
+      showToast('กำลังเชื่อมต่อ Supabase...', 'info');
+      const cloud = await fetchFromSupabase(syncCfg);
+      supabaseOnline = true;
+      if (cloud.exists && cloud.divisions.length > 0) {
+        if (confirm(`พบข้อมูลการแข่งขันบน Supabase แล้ว (${cloud.divisions.length} รุ่น) ต้องการดึงข้อมูลจาก Cloud มาใช้งานเลยไหมคะ?`)) {
+          state.tournamentName = cloud.tournamentName;
+          state.updatedAt = cloud.updatedAt;
+          state.divisions = cloud.divisions;
+          state.activeDivisionId = state.divisions[0].id;
+          persistState(false);
+        }
+      }
+      showToast('เชื่อมต่อ Supabase สำเร็จแล้วค่ะ! กดปลดล็อก PIN กรรมการเพื่อเปิด Auto-Save ได้เลย', 'success');
+      renderAll();
+      if (!adminPin) openAdminPinModal();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-sb-pull')?.addEventListener('click', async () => {
+    try {
+      const cloud = await fetchFromSupabase(syncCfg);
+      if (!cloud.exists) return showToast('ยังไม่มีข้อมูลบน Cloud ค่ะ (กดซิงค์ขึ้น Cloud ก่อน)', 'info');
+      state.tournamentName = cloud.tournamentName;
+      state.updatedAt = cloud.updatedAt;
+      state.divisions = cloud.divisions;
+      if (!state.divisions.some((d) => d.id === state.activeDivisionId)) {
+        state.activeDivisionId = state.divisions[0].id;
+      }
+      persistState(false);
+      showToast('ดึงข้อมูลล่าสุดจาก Supabase เรียบร้อยแล้วค่ะ', 'success');
+      renderAll();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-sb-push-all')?.addEventListener('click', () => {
+    if (!adminPin) {
+      openAdminPinModal();
+      return;
+    }
+    persistState(true, true);
+    showToast('กำลังซิงค์ข้อมูลทุกรุ่นขึ้น Supabase...', 'info');
+  });
+
+  document.getElementById('btn-sb-change-pin')?.addEventListener('click', openChangePinModal);
+
   document.getElementById('btn-sync-gist-now').addEventListener('click', async () => {
     syncCfg = {
       ...syncCfg,
@@ -1534,11 +1733,19 @@ function renderSettingsTab(panel, div) {
     renderAll();
   });
 
-  document.getElementById('btn-del-division')?.addEventListener('click', () => {
+  document.getElementById('btn-del-division')?.addEventListener('click', async () => {
     if (!confirm(`ยืนยันลบรุ่น "${div.name}" ออกจากระบบถาวรใช่ไหมคะ?`)) return;
-    state.divisions = state.divisions.filter((d) => d.id !== div.id);
+    const delId = div.id;
+    state.divisions = state.divisions.filter((d) => d.id !== delId);
     state.activeDivisionId = state.divisions[0].id;
-    persistState();
+    persistState(false);
+    if (isSupabaseConfigured(syncCfg) && adminPin) {
+      try {
+        await deleteDivisionFromSupabase(syncCfg, adminPin, delId);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
     showToast('ลบรุ่นแข่งขันเรียบร้อยแล้ว', 'info');
     renderAll();
   });
@@ -1852,6 +2059,17 @@ function openClockModal() {
    SHARE LIVE QR MODAL
    ============================================================ */
 async function getBestShareUrl(div) {
+  if (isSupabaseConfigured(syncCfg)) {
+    return {
+      mode: 'supabase',
+      label: 'Supabase Cloud Live (QR ถาวรอันเดียว ดูผลสดผ่าน 4G/5G อัตโนมัติทุกเครื่อง)',
+      url: buildViewerUrl({
+        mode: 'supabase',
+        divisionId: div.id,
+        tournamentId: syncCfg.tournamentId,
+      }),
+    };
+  }
   if (localServerOnline && localServerInfo) {
     const origin = `http://${localServerInfo.lanIp}:${localServerInfo.port}`;
     return {
@@ -2228,10 +2446,23 @@ async function initLiveViewer(params) {
   const gistId = params.get('gist');
   const owner = params.get('owner') || '';
   const targetDiv = params.get('div');
+  const tidParam = params.get('tid');
+  if (tidParam) syncCfg = { ...syncCfg, tournamentId: tidParam };
+
+  const useSupabase = source === 'supabase' || (!source && !gistId && !location.hash.startsWith('#snap=') && isSupabaseConfigured(syncCfg));
 
   const fetchLive = async () => {
     try {
-      if (source === 'local') {
+      if (useSupabase && isSupabaseConfigured(syncCfg)) {
+        const cloud = await fetchFromSupabase(syncCfg);
+        state = {
+          version: 1,
+          tournamentName: cloud.tournamentName,
+          updatedAt: cloud.updatedAt,
+          activeDivisionId: state.activeDivisionId || (cloud.divisions[0]?.id || 'div_primary'),
+          divisions: cloud.divisions.length ? cloud.divisions : createInitialState().divisions,
+        };
+      } else if (source === 'local') {
         state = await fetchFromLocalServer();
       } else if (gistId) {
         state = await fetchFromGitHubGist(gistId, owner);
@@ -2243,7 +2474,7 @@ async function initLiveViewer(params) {
       if (targetDiv && state.divisions.some((d) => d.id === targetDiv) && !window.__userSwitchedDiv) {
         state.activeDivisionId = targetDiv;
       }
-      renderLiveViewer(Boolean(source === 'local' || gistId));
+      renderLiveViewer(Boolean(useSupabase || source === 'local' || gistId));
     } catch (err) {
       document.getElementById('app-shell').innerHTML = `
         <div class="container">
@@ -2260,9 +2491,140 @@ async function initLiveViewer(params) {
   };
 
   await fetchLive();
-  if (source === 'local' || gistId) {
-    viewerRefreshTimer = setInterval(fetchLive, 15000);
+  if (useSupabase || source === 'local' || gistId) {
+    viewerRefreshTimer = setInterval(fetchLive, 10000);
   }
+}
+
+/* ============================================================
+   ADMIN PIN UNLOCK & CHANGE PIN MODALS (SUPABASE)
+   ============================================================ */
+function openAdminPinModal() {
+  if (!isSupabaseConfigured(syncCfg)) {
+    activeTab = 'settings';
+    renderMain();
+    return;
+  }
+  openModal(`
+    <div class="modal-header">
+      <h3>${adminPin ? 'สถานะโหมดกรรมการ (เชื่อมต่อ Cloud แล้ว)' : 'เข้าสู่โหมดกรรมการ (ปลดล็อก Auto-Save ขึ้น Cloud)'}</h3>
+      <button class="btn btn-outline btn-sm" id="m-close" type="button">ปิด</button>
+    </div>
+    <div class="modal-body">
+      ${
+        adminPin
+          ? `<div class="alert alert-success">กำลังทำงานในโหมดกรรมการ — ทุกการกรอกคะแนนจะบันทึกขึ้นฐานข้อมูลกลาง Supabase อัตโนมัติ (แยกแถวตามรุ่น ไม่ทับกัน)</div>
+             <div style="display:flex;gap:8px;flex-wrap:wrap;">
+               <button class="btn btn-primary btn-sm" id="m-sync-all-now" type="button">ซิงค์ทุกรุ่นขึ้น Cloud ทันที</button>
+               <button class="btn btn-outline btn-sm" id="m-open-chpin" type="button">เปลี่ยนรหัส PIN</button>
+               <button class="btn btn-danger-outline btn-sm" id="m-lock-admin" type="button">ล็อกเครื่อง (ออกจากโหมดกรรมการ)</button>
+             </div>`
+          : `<p style="margin-top:0;font-size:13.5px;color:var(--color-text-muted);">
+               กรอกรหัส PIN กรรมการเพื่อเปิดระบบบันทึกอัตโนมัติขึ้น Supabase (ค่าเริ่มต้นหลังรัน SQL คือ <code>2569</code>)
+             </p>
+             <div class="field">
+               <label>รหัส PIN กรรมการ</label>
+               <input class="input mono" type="password" inputmode="numeric" id="m-pin-inp" placeholder="กรอกรหัส PIN..." autocomplete="off" />
+             </div>`
+      }
+    </div>
+    ${
+      adminPin
+        ? ''
+        : `<div class="modal-footer">
+             <button class="btn btn-outline" id="m-cancel" type="button">ยกเลิก</button>
+             <button class="btn btn-primary" id="m-pin-submit" type="button">ตรวจสอบ PIN &amp; ปลดล็อก</button>
+           </div>`
+    }
+  `);
+
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('m-cancel')?.addEventListener('click', closeModal);
+  document.getElementById('m-sync-all-now')?.addEventListener('click', () => {
+    persistState(true, true);
+    closeModal();
+    showToast('กำลังซิงค์ข้อมูลทุกรุ่นขึ้น Cloud...', 'info');
+  });
+  document.getElementById('m-open-chpin')?.addEventListener('click', openChangePinModal);
+  document.getElementById('m-lock-admin')?.addEventListener('click', () => {
+    adminPin = '';
+    setSessionAdminPin('');
+    updateAdminPinButton();
+    updateSyncStatusLabel();
+    closeModal();
+    showToast('ล็อกโหมดกรรมการแล้วค่ะ', 'info');
+  });
+
+  const submitPin = async () => {
+    const val = document.getElementById('m-pin-inp')?.value.trim();
+    if (!val) return showToast('กรุณากรอกรหัส PIN ค่ะ', 'error');
+    try {
+      const ok = await verifySupabasePin(syncCfg, val);
+      if (!ok) return showToast('รหัส PIN ไม่ถูกต้องค่ะ', 'error');
+      adminPin = val;
+      setSessionAdminPin(val);
+      pinPromptShown = false;
+      updateAdminPinButton();
+      updateSyncStatusLabel();
+      closeModal();
+      showToast('ปลดล็อกโหมดกรรมการสำเร็จ! เปิด Auto-Save ขึ้น Cloud แล้วค่ะ', 'success');
+      // If cloud is empty, push initial divisions so new devices see them immediately
+      try {
+        const cloud = await fetchFromSupabase(syncCfg);
+        if (!cloud.exists) {
+          persistState(true, true);
+        }
+      } catch {
+        // ignore
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+  document.getElementById('m-pin-submit')?.addEventListener('click', submitPin);
+  document.getElementById('m-pin-inp')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitPin();
+  });
+  setTimeout(() => document.getElementById('m-pin-inp')?.focus(), 50);
+}
+
+function openChangePinModal() {
+  openModal(`
+    <div class="modal-header">
+      <h3>เปลี่ยนรหัส PIN กรรมการ</h3>
+      <button class="btn btn-outline btn-sm" id="m-close" type="button">ปิด</button>
+    </div>
+    <div class="modal-body">
+      <div class="field" style="margin-bottom:12px;">
+        <label>รหัส PIN เดิม</label>
+        <input class="input mono" type="password" id="ch-old-pin" value="${esc(adminPin || '')}" />
+      </div>
+      <div class="field">
+        <label>รหัส PIN ใหม่ (อย่างน้อย 4 ตัวอักษร)</label>
+        <input class="input mono" type="password" id="ch-new-pin" placeholder="เช่น 8899" />
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" id="m-cancel" type="button">ยกเลิก</button>
+      <button class="btn btn-primary" id="m-ch-save" type="button">บันทึกรหัส PIN ใหม่</button>
+    </div>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('m-cancel').onclick = closeModal;
+  document.getElementById('m-ch-save').onclick = async () => {
+    const oldPin = document.getElementById('ch-old-pin').value.trim();
+    const newPin = document.getElementById('ch-new-pin').value.trim();
+    try {
+      await changeSupabasePin(syncCfg, oldPin, newPin);
+      adminPin = newPin;
+      setSessionAdminPin(newPin);
+      updateAdminPinButton();
+      closeModal();
+      showToast('เปลี่ยนรหัส PIN กรรมการเรียบร้อยแล้วค่ะ', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
 }
 
 function renderLiveViewer(isRealtime) {

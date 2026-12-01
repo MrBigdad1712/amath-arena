@@ -10,6 +10,7 @@ import {
   analyzeGibsonize,
   createId,
 } from './public/engine.js';
+import { generateQRMatrix } from './public/qr.js';
 
 function makeTestTeams(count, prefix = 'T') {
   return Array.from({ length: count }, (_, i) => ({
@@ -330,4 +331,20 @@ function makeDivAfter4Rounds(teamCount, scoresPerRound) {
   console.log('✓ Test 11 passed: Deferred BYE scoring holds BYE points until all playing tables in the round finish');
 }
 
-console.log('\nAll 11 A-Math Engine tests passed 100%!');
+// Test 12: ISO 18004 QR Code structural invariants (timing pattern (6,8)/(8,6), dark module (size-8,8), mirrored format copies)
+{
+  const m = generateQRMatrix('https://mrbigdad1712.github.io/amath-arena/?view=live&div=div_primary&source=supabase');
+  const n = m.length;
+  assert.equal(m[6][8], 1, 'Timing pattern at (6,8) must be dark (1)');
+  assert.equal(m[8][6], 1, 'Timing pattern at (8,6) must be dark (1)');
+  assert.equal(m[n - 8][8], 1, 'Mandatory dark module at (size-8,8) must be 1');
+  // Copy 1 & Copy 2 of format info must match bit-for-bit
+  for (let i = 0; i <= 5; i++) assert.equal(m[8][i], m[n - 1 - i][8], `Format bit ${14 - i} copy mismatch`);
+  assert.equal(m[8][7], m[n - 7][8], 'Format bit 8 copy mismatch');
+  assert.equal(m[8][8], m[8][n - 8], 'Format bit 7 copy mismatch');
+  assert.equal(m[7][8], m[8][n - 7], 'Format bit 6 copy mismatch');
+  for (let i = 0; i <= 5; i++) assert.equal(m[5 - i][8], m[8][n - 6 + i], `Format bit ${5 - i} copy mismatch`);
+  console.log('✓ Test 12 passed: ISO 18004 QR timing pattern, dark module, and format info copies verified');
+}
+
+console.log('\nAll 12 A-Math Arena tests passed 100%!');

@@ -112,6 +112,82 @@ function getFormatInfoBits(ecBits, mask) {
   return ((data << 10) | rem) ^ 0x5412;
 }
 
+function maskBit(mask, r, c) {
+  switch (mask) {
+    case 0: return (r + c) % 2 === 0;
+    case 1: return r % 2 === 0;
+    case 2: return c % 3 === 0;
+    case 3: return (r + c) % 3 === 0;
+    case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+    case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+    case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+    case 7: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+    default: return false;
+  }
+}
+
+function writeFormatInfo(mat, size, ecBits, mask) {
+  const fmt = getFormatInfoBits(ecBits, mask);
+  const bitAt = (pos) => (fmt >>> pos) & 1; // pos 14 = MSB, pos 0 = LSB
+
+  // Copy 1: around top-left finder (MSB at (8,0) -> LSB at (0,8))
+  for (let i = 0; i <= 5; i++) mat[8][i] = bitAt(14 - i);
+  mat[8][7] = bitAt(8);
+  mat[8][8] = bitAt(7);
+  mat[7][8] = bitAt(6);
+  for (let i = 0; i <= 5; i++) mat[5 - i][8] = bitAt(5 - i);
+
+  // Copy 2: bottom-left col 8 (MSB at (size-1,8) -> bit 8 at (size-7,8))
+  // and top-right row 8 (bit 7 at (8,size-8) -> LSB at (8,size-1))
+  for (let i = 0; i < 7; i++) mat[size - 1 - i][8] = bitAt(14 - i);
+  mat[size - 8][8] = 1; // Mandatory dark module
+  for (let i = 0; i < 8; i++) mat[8][size - 8 + i] = bitAt(7 - i);
+}
+
+function calcPenalty(mat, size) {
+  let penalty = 0;
+  // Rule 1: 5+ consecutive same-color modules in row or col
+  for (let r = 0; r < size; r++) {
+    let runColor = mat[r][0], runLen = 1;
+    for (let c = 1; c < size; c++) {
+      if (mat[r][c] === runColor) {
+        runLen++;
+        if (runLen === 5) penalty += 3;
+        else if (runLen > 5) penalty += 1;
+      } else {
+        runColor = mat[r][c];
+        runLen = 1;
+      }
+    }
+  }
+  for (let c = 0; c < size; c++) {
+    let runColor = mat[0][c], runLen = 1;
+    for (let r = 1; r < size; r++) {
+      if (mat[r][c] === runColor) {
+        runLen++;
+        if (runLen === 5) penalty += 3;
+        else if (runLen > 5) penalty += 1;
+      } else {
+        runColor = mat[r][c];
+        runLen = 1;
+      }
+    }
+  }
+  // Rule 2: 2x2 same-color blocks
+  for (let r = 0; r < size - 1; r++) {
+    for (let c = 0; c < size - 1; c++) {
+      const v = mat[r][c];
+      if (v === mat[r][c + 1] && v === mat[r + 1][c] && v === mat[r + 1][c + 1]) penalty += 3;
+    }
+  }
+  // Rule 4: dark ratio balance
+  let dark = 0;
+  for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (mat[r][c]) dark++;
+  const pct = (dark * 100) / (size * size);
+  penalty += Math.floor(Math.abs(pct - 50) / 5) * 10;
+  return penalty;
+}
+
 export function generateQRMatrix(text) {
   const bytes = new TextEncoder().encode(text);
   let version = 1;
@@ -181,12 +257,12 @@ export function generateQRMatrix(text) {
   }
 
   const size = version * 4 + 17;
-  const mat = Array.from({ length: size }, () => new Uint8Array(size));
+  const baseMat = Array.from({ length: size }, () => new Uint8Array(size));
   const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
 
   const setFunc = (r, c, val) => {
     if (r >= 0 && r < size && c >= 0 && c < size) {
-      mat[r][c] = val ? 1 : 0;
+      baseMat[r][c] = val ? 1 : 0;
       isFunc[r][c] = 1;
     }
   };
@@ -223,8 +299,9 @@ export function generateQRMatrix(text) {
     }
   }
 
-  // Reserve format info areas
+  // Reserve format info areas (skipping i === 6 so timing pattern at (8,6) and (6,8) stays intact!)
   for (let i = 0; i <= 8; i++) {
+    if (i === 6) continue;
     setFunc(8, i, 0);
     setFunc(i, 8, 0);
   }
@@ -232,7 +309,7 @@ export function generateQRMatrix(text) {
     setFunc(8, size - 1 - i, 0);
     setFunc(size - 1 - i, 8, 0);
   }
-  setFunc(size - 8, 8, 1); // dark module
+  setFunc(size - 8, 8, 1); // Mandatory dark module
 
   if (version >= 7) {
     const vBits = getVersionInfoBits(version);
@@ -245,13 +322,12 @@ export function generateQRMatrix(text) {
     }
   }
 
-  // Place data bits (mask 0: (r + c) % 2 === 0)
-  const mask = 0;
+  // Place unmasked data bits first
   let bitIdx = 0;
   const totalBits = finalCw.length * 8;
+  let upward = true;
   for (let right = size - 1; right >= 1; right -= 2) {
     if (right === 6) right = 5;
-    const upward = ((right + 1) & 2) === 0;
     for (let vert = 0; vert < size; vert++) {
       const r = upward ? size - 1 - vert : vert;
       for (let j = 0; j < 2; j++) {
@@ -262,29 +338,39 @@ export function generateQRMatrix(text) {
           bit = (finalCw[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1;
           bitIdx++;
         }
-        if ((r + c) % 2 === 0) bit ^= 1;
-        mat[r][c] = bit;
+        baseMat[r][c] = bit;
       }
+    }
+    upward = !upward;
+  }
+
+  // Try all 8 ISO masks and pick the cleanest (lowest penalty) one for fast camera scanning
+  let bestMat = null;
+  let bestPenalty = Infinity;
+  for (let mask = 0; mask < 8; mask++) {
+    const cand = baseMat.map((row) => row.slice());
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (!isFunc[r][c] && maskBit(mask, r, c)) {
+          cand[r][c] ^= 1;
+        }
+      }
+    }
+    writeFormatInfo(cand, size, 0b01, mask); // EC Level L = 01
+    const pen = calcPenalty(cand, size);
+    if (pen < bestPenalty) {
+      bestPenalty = pen;
+      bestMat = cand;
     }
   }
 
-  // Write format info (EC L = 01)
-  const fmt = getFormatInfoBits(0b01, mask);
-  for (let i = 0; i <= 5; i++) setFunc(8, i, (fmt >>> i) & 1);
-  setFunc(8, 7, (fmt >>> 6) & 1);
-  setFunc(8, 8, (fmt >>> 7) & 1);
-  setFunc(7, 8, (fmt >>> 8) & 1);
-  for (let i = 9; i < 15; i++) setFunc(14 - i, 8, (fmt >>> i) & 1);
-  for (let i = 0; i < 8; i++) setFunc(size - 1 - i, 8, (fmt >>> i) & 1);
-  for (let i = 8; i < 15; i++) setFunc(8, size - 15 + i, (fmt >>> i) & 1);
-
-  return mat;
+  return bestMat;
 }
 
-export function renderQRSvg(text, pixelSize = 220) {
+export function renderQRSvg(text, pixelSize = 240) {
   const mat = generateQRMatrix(text);
   const n = mat.length;
-  const quiet = 3;
+  const quiet = 4; // Mandatory 4-module ISO 18004 quiet zone
   const dim = n + quiet * 2;
   let path = '';
   for (let r = 0; r < n; r++) {
@@ -294,8 +380,8 @@ export function renderQRSvg(text, pixelSize = 220) {
       }
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" width="${pixelSize}" height="${pixelSize}" role="img" aria-label="QR Code">
-    <rect width="${dim}" height="${dim}" fill="#FFFFFF" rx="1"/>
-    <path d="${path}" fill="#0F172A"/>
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" width="${pixelSize}" height="${pixelSize}" shape-rendering="crispEdges" role="img" aria-label="QR Code">
+    <rect width="${dim}" height="${dim}" fill="#FFFFFF"/>
+    <path d="${path}" fill="#000000"/>
   </svg>`;
 }

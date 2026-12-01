@@ -10,8 +10,8 @@ import {
   generateRoundRobinSchedule,
   getRoundMaxSpread,
   analyzeGibsonize,
-} from './engine.js?v=20261201e';
-import { renderQRSvg } from './qr.js';
+} from './engine.js?v=20261201f';
+import { renderQRSvg } from './qr.js?v=20261201f';
 import {
   parseTeamsText,
   exportStandingsCsv,
@@ -41,7 +41,7 @@ import {
   encodeSnapshot,
   decodeSnapshot,
   buildViewerUrl,
-} from './sync.js?v=20261201e';
+} from './sync.js?v=20261201f';
 
 const STORAGE_KEY = 'amath_arena_state_v1';
 
@@ -1777,11 +1777,13 @@ function renderFinalsTab(panel, div, standings) {
           }
         </div>
         <div class="podium-school">${champ ? esc(champ.school || '-') : '-'}</div>
+        ${champ && f.allMainGamesDone ? `<div style="margin-top:6px;"><span class="badge badge-gold mono">รวม ${f.championId === f.teamAId ? `${f.totalA} - ${f.totalB}` : `${f.totalB} - ${f.totalA}`}</span></div>` : ''}
       </div>
       <div class="podium-card podium-2">
         <div class="podium-medal" style="color:#475569;">🥈 รองชนะเลิศอันดับ 1</div>
         <div class="podium-team">${runner ? `${esc(runner.code)} ${esc(runner.name)}` : 'รอผลรอบชิงชนะเลิศ'}</div>
         <div class="podium-school">${runner ? esc(runner.school || '-') : '-'}</div>
+        ${runner && f.allMainGamesDone ? `<div style="margin-top:6px;"><span class="badge badge-gray mono">รวม ${f.runnerUpId === f.teamAId ? `${f.totalA} - ${f.totalB}` : `${f.totalB} - ${f.totalA}`}</span></div>` : ''}
       </div>
       <div class="podium-card podium-3">
         <div class="podium-medal" style="color:#92400E;">🥉 รองชนะเลิศอันดับ 2 (อันดับ 3 รอบคัดเลือก)</div>
@@ -2740,7 +2742,7 @@ async function openShareModal() {
 
   let qrHtml = '';
   try {
-    qrHtml = renderQRSvg(shareInfo.url, 220);
+    qrHtml = `<div style="display:inline-block;background:#FFFFFF;padding:8px;border-radius:12px;border:1px solid #E2E8F0;box-shadow:0 2px 8px rgba(15,23,42,0.06);">${renderQRSvg(shareInfo.url, 260)}</div>`;
   } catch {
     qrHtml = `<div class="alert alert-warning" style="margin:0;">ข้อมูลเยอะเกินขนาด QR แบบ Snapshot กรุณาเปิดใช้ <strong>Cloud Live Sync (Gist)</strong> ในแท็บตั้งค่า เพื่อให้ได้ QR สั้นถาวรอันเดียวตลอดงานค่ะ</div>`;
   }
@@ -3721,12 +3723,49 @@ function renderLiveViewer(isRealtime) {
     const champ = teamMap.get(f.championId);
     const runner = teamMap.get(f.runnerUpId);
     const third = teamMap.get(f.thirdPlaceId);
+    const tA = teamMap.get(f.teamAId);
+    const tB = teamMap.get(f.teamBId);
+    const finalsRowsHtml = (f.gameResults || [])
+      .map(
+        (gr) => `
+          <div class="match-card ${gr.completed ? 'completed' : ''}">
+            <div class="board-num"><small>ชิง</small><span>G${gr.gameNumber}</span></div>
+            <div class="team-side right">
+              <div class="team-name">${esc(tA?.code || '')} ${esc(tA?.name || '-')}</div>
+              <div class="team-sub">${esc(tA?.school || '')}</div>
+            </div>
+            <div class="mono" style="font-size:20px;font-weight:800;color:var(--color-primary);">
+              ${gr.completed ? `${gr.netA} : ${gr.netB}` : 'VS'}
+            </div>
+            <div class="team-side">
+              <div class="team-name">${esc(tB?.code || '')} ${esc(tB?.name || '-')}</div>
+              <div class="team-sub">${esc(tB?.school || '')}</div>
+            </div>
+            <div class="match-summary">
+              <span class="badge ${gr.completed ? 'badge-green' : 'badge-gray'}">${gr.completed ? 'จบเกม' : 'รอคะแนน'}</span>
+            </div>
+          </div>`
+      )
+      .join('');
     bodyHtml = `
       <div class="podium-grid">
-        <div class="podium-card podium-1"><div class="podium-medal">🏆 ชนะเลิศ</div><div class="podium-team">${esc(champ?.name || 'รอผลรอบชิง')}</div><div class="podium-school">${esc(champ?.school || '')}</div></div>
-        <div class="podium-card podium-2"><div class="podium-medal">🥈 รองชนะเลิศอันดับ 1</div><div class="podium-team">${esc(runner?.name || 'รอผลรอบชิง')}</div><div class="podium-school">${esc(runner?.school || '')}</div></div>
-        <div class="podium-card podium-3"><div class="podium-medal">🥉 รองชนะเลิศอันดับ 2</div><div class="podium-team">${esc(third?.name || 'รอผลคัดเลือก')}</div><div class="podium-school">${esc(third?.school || '')}</div></div>
-      </div>`;
+        <div class="podium-card podium-1"><div class="podium-medal">🏆 ชนะเลิศ</div><div class="podium-team">${esc(champ ? `${champ.code} ${champ.name}` : 'รอผลรอบชิง')}</div><div class="podium-school">${esc(champ?.school || '')}</div></div>
+        <div class="podium-card podium-2"><div class="podium-medal">🥈 รองชนะเลิศอันดับ 1</div><div class="podium-team">${esc(runner ? `${runner.code} ${runner.name}` : 'รอผลรอบชิง')}</div><div class="podium-school">${esc(runner?.school || '')}</div></div>
+        <div class="podium-card podium-3"><div class="podium-medal">🥉 รองชนะเลิศอันดับ 2</div><div class="podium-team">${esc(third ? `${third.code} ${third.name}` : 'รอผลคัดเลือก')}</div><div class="podium-school">${esc(third?.school || '')}</div></div>
+      </div>
+      ${
+        tA && tB
+          ? `<div class="card">
+               <div class="card-header">
+                 <h3 class="card-title">ผลคะแนนรอบชิงชนะเลิศ (${f.finalsGamesCount} เกม)</h3>
+                 <span class="badge badge-blue mono">รวม ${f.totalA} : ${f.totalB}</span>
+               </div>
+               <div class="card-body">
+                 <div class="match-list">${finalsRowsHtml}</div>
+               </div>
+             </div>`
+          : ''
+      }`;
   } else {
     bodyHtml = `
       <div class="card">

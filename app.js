@@ -10,7 +10,7 @@ import {
   generateRoundRobinSchedule,
   getRoundMaxSpread,
   analyzeGibsonize,
-} from './engine.js?v=20261201d';
+} from './engine.js?v=20261201e';
 import { renderQRSvg } from './qr.js';
 import {
   parseTeamsText,
@@ -41,7 +41,7 @@ import {
   encodeSnapshot,
   decodeSnapshot,
   buildViewerUrl,
-} from './sync.js?v=20261201d';
+} from './sync.js?v=20261201e';
 
 const STORAGE_KEY = 'amath_arena_state_v1';
 
@@ -485,10 +485,12 @@ function renderMain() {
   const div = getActiveDivision();
   const standings = calculateStandings(div);
   const currentRound = ensureSelectedRound(div);
+  const playingInRound = currentRound ? currentRound.matches.filter((m) => !m.isBye) : [];
   const completedInRound = currentRound
-    ? currentRound.matches.filter((m) => evaluateMatch(m, div.rules, currentRound.maxSpread).completed).length
+    ? playingInRound.filter((m) => evaluateMatch(m, div.rules, currentRound.maxSpread).completed).length
     : 0;
-  const totalInRound = currentRound ? currentRound.matches.length : 0;
+  const totalInRound = playingInRound.length;
+  const byeCountInRound = currentRound ? currentRound.matches.length - totalInRound : 0;
   const currentMax = currentRound
     ? currentRound.maxSpread
     : getRoundMaxSpread(div.rules, div.rounds.length + 1);
@@ -522,7 +524,7 @@ function renderMain() {
       <div class="kpi-card">
         <span class="kpi-label">บันทึกผลเกมนี้</span>
         <span class="kpi-value mono">${completedInRound} / ${totalInRound}</span>
-        <span class="kpi-note">${totalInRound > 0 && completedInRound === totalInRound ? 'กรอกครบทุกโต๊ะแล้ว' : 'รอผลคะแนนโต๊ะที่เหลือ'}</span>
+        <span class="kpi-note">${totalInRound > 0 && completedInRound === totalInRound ? 'กรอกครบทุกโต๊ะแล้ว' : 'รอผลคะแนนโต๊ะที่เหลือ'}${byeCountInRound > 0 ? ` (+${byeCountInRound} บาย)` : ''}</span>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">Max ผลต่างเกมนี้</span>
@@ -1163,8 +1165,9 @@ function renderRoundsTab(panel, div, standings) {
             );
 
             if (m.isBye) {
+              const byeApplied = allCompleted || currentRound.roundNumber < div.rounds.length;
               return `
-                <div class="match-card bye-card ${m.isGibson ? 'gibson-card' : ''} completed">
+                <div class="match-card bye-card ${m.isGibson ? 'gibson-card' : ''} ${byeApplied ? 'completed' : ''}">
                   <div class="board-num"><small>โต๊ะ</small><span>${m.table}</span></div>
                   <div class="team-side">
                     <div class="team-name">
@@ -1172,11 +1175,16 @@ function renderRoundsTab(panel, div, standings) {
                       ${m.drawA ? `<span class="badge badge-gray">ฉลาก #${m.drawA}</span>` : ''}
                       ${esc(tA.code)} ${esc(tA.name)}
                     </div>
-                    <div class="team-sub">${esc(tA.school || '-')} • ${m.isGibson ? esc(m.gibsonReason || 'การันตีเข้าชิงชนะเลิศ 100% — พักรอชิง') : 'ชนะบายอัตโนมัติ'}</div>
+                    <div class="team-sub">${esc(tA.school || '-')} • ${m.isGibson ? esc(m.gibsonReason || 'การันตีเข้าชิงชนะเลิศ 100% — พักรอชิง') : 'ชนะบายอัตโนมัติ'}${byeApplied ? '' : ' • จะบวกคะแนนเมื่อกรอกผลรอบนี้ครบทุกโต๊ะ'}</div>
                   </div>
                   <div class="match-summary">
-                    <span class="badge badge-green">+${ev.pointsA} คะแนนสะสม</span>
-                    <span class="mono spread-pos">+${ev.cappedSpreadA} แต้มผลต่าง</span>
+                    ${
+                      byeApplied
+                        ? `<span class="badge badge-green">+${ev.pointsA} คะแนนสะสม ✓</span>
+                           <span class="mono spread-pos">+${ev.cappedSpreadA} แต้มผลต่าง</span>`
+                        : `<span class="badge badge-gold">รอจบเกมนี้ (+${ev.pointsA} คะแนน)</span>
+                           <span class="mono" style="color:var(--color-text-muted);font-size:12.5px;">+${ev.cappedSpreadA} แต้มเมื่อจบรอบ</span>`
+                    }
                   </div>
                 </div>`;
             }
@@ -3680,11 +3688,12 @@ function renderLiveViewer(isRealtime) {
               const ev = evaluateMatch(m, div.rules, latestRound.maxSpread);
               const hl = matchesSearch(tA) || matchesSearch(tB);
               if (m.isBye) {
+                const viewerRoundDone = latestRound.matches.filter((x) => !x.isBye).every((x) => evaluateMatch(x, div.rules, latestRound.maxSpread).completed);
                 return `
                   <div class="match-card bye-card ${m.isGibson ? 'gibson-card' : ''} ${hl ? 'my-team-highlight' : ''}">
                     <div class="board-num"><small>โต๊ะ</small><span>${m.isGibson ? 'GIB' : 'BYE'}</span></div>
-                    <div class="team-side"><div class="team-name">${m.isGibson ? `<span class="badge badge-purple">GIBSON</span> ` : ''}${m.drawA ? `<span class="badge badge-gray">#${m.drawA}</span> ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</div><div class="team-sub">${esc(tA?.school || '')} • ${m.isGibson ? 'การันตีเข้าชิง 100% (พักรอชิง)' : `ชนะบาย (+${ev.pointsA} คะแนน)`}</div></div>
-                    <span class="badge badge-blue">+${ev.cappedSpreadA} แต้ม</span>
+                    <div class="team-side"><div class="team-name">${m.isGibson ? `<span class="badge badge-purple">GIBSON</span> ` : ''}${m.drawA ? `<span class="badge badge-gray">#${m.drawA}</span> ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</div><div class="team-sub">${esc(tA?.school || '')} • ${m.isGibson ? 'การันตีเข้าชิง 100% (พักรอชิง)' : 'ชนะบาย'}</div></div>
+                    <span class="badge ${viewerRoundDone ? 'badge-green' : 'badge-gold'}">${viewerRoundDone ? `+${ev.pointsA} / +${ev.cappedSpreadA}` : 'รอจบรอบ'}</span>
                   </div>`;
               }
               return `

@@ -568,6 +568,28 @@ tr.row-tie-warn {
 .badge-green { background: #DCFCE7; color: #166534; }
 .badge-red { background: #FEE2E2; color: #991B1B; }
 .badge-gray { background: #E2E8F0; color: #334155; }
+.badge-purple { background: #F3E8FF; color: #6B21A8; border: 1px solid #D8B4FE; }
+
+.match-card.gibson-card {
+  border-color: #C084FC;
+  background: linear-gradient(135deg, #FAF5FF, #FFFFFF);
+}
+
+.gibson-panel {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid #D8B4FE;
+  background: #FAF5FF;
+  color: #3B0764;
+  font-size: 13.5px;
+}
+
+.gibson-panel.neutral {
+  border-color: var(--color-border);
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+}
 
 .rank-circle {
   display: inline-flex;

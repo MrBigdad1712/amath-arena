@@ -5,7 +5,7 @@
 // 3. GitHub Gist Cloud Sync (fallback)
 // 4. Zero-config Instant Snapshot URL (offline/quick share)
 
-import { CLOUD_CONFIG } from './config.js?v=20261201c';
+import { CLOUD_CONFIG } from './config.js?v=20261201d';
 
 const SYNC_CONFIG_KEY = 'amath_sync_config_v2';
 const ADMIN_PIN_KEY = 'amath_admin_pin_saved_v1';

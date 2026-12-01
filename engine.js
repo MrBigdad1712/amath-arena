@@ -13,6 +13,8 @@ export const DEFAULT_RULES = {
   timeLimitMinutes: 22,
   pairingMode: 'koth', // 'koth' | 'swiss' | 'round_robin'
   avoidSameSchoolR1: true,
+  gibsonizeR5: true, // Auto Gibsonize in the final qualifying round (Round 5)
+  gibsonizeStyle: 'pair_non_contender', // 'pair_non_contender' (tsh standard) | 'gibson_bye'
   finalsGames: 2, // 1 (Rule 2.5) or 2 (Rule 7.1-7.5)
   finalsFormatConfirmed: false,
   finalsConfirmedBy: '',
@@ -439,21 +441,277 @@ function generateRandomPairings(division) {
 }
 
 /**
+ * Check if teamA strictly clinches ahead of teamB with `remainingRounds` left,
+ * assuming worst-case loss (-maxSpreadPerRound, +0 pts) for teamA
+ * and best-case win (+maxSpreadPerRound, +winPoints) for teamB.
+ */
+function strictlyUnreachable(leader, challenger, rules, remainingMaxSpreadSum, remainingRounds = 1) {
+  const winPts = Number(rules.winPoints ?? 2);
+  const maxChallengerPts = challenger.matchPoints + winPts * remainingRounds;
+  if (leader.matchPoints > maxChallengerPts) return true;
+  if (leader.matchPoints < maxChallengerPts) return false;
+
+  // Same possible points: only guaranteed if spread is capped (maxSpread > 0)
+  // and leader's worst-case spread still strictly beats challenger's best-case spread
+  if (remainingMaxSpreadSum > 0) {
+    const leaderWorstSpread = leader.cappedSpread - remainingMaxSpreadSum;
+    const challengerBestSpread = challenger.cappedSpread + remainingMaxSpreadSum;
+    return leaderWorstSpread > challengerBestSpread;
+  }
+  return false;
+}
+
+/**
+ * Analyze Gibsonization eligibility for the final qualifying round (default Round 5).
+ * A team in Top 2 is Gibsonized if even losing the final round by -maxSpread,
+ * Rank 3 winning by +maxSpread still cannot catch or tie them.
+ * A team ranked #4+ is a "non-contender" if even winning by +maxSpread cannot catch or tie Rank 3 losing by -maxSpread.
+ */
+export function analyzeGibsonize(division, targetRound = null) {
+  const rules = division.rules || DEFAULT_RULES;
+  const qualRounds = Number(rules.qualifyingRounds || 5);
+  const roundNum = targetRound || division.rounds.length + 1;
+  const enabled = rules.gibsonizeR5 !== false;
+  const style = rules.gibsonizeStyle || 'pair_non_contender';
+  const isFinalQualifyingRound = roundNum === qualRounds && qualRounds >= 2;
+  const roundMaxSpread = getRoundMaxSpread(rules, roundNum);
+  const standings = calculateStandings(division, roundNum - 1);
+
+  if (!isFinalQualifyingRound || standings.length < 4) {
+    return {
+      enabled,
+      style,
+      isFinalQualifyingRound,
+      roundNumber: roundNum,
+      roundMaxSpread,
+      gibsonTeams: [],
+      nonContenders: [],
+      standings,
+      details: [],
+    };
+  }
+
+  const rank3 = standings[2];
+  const gibsonTeams = [];
+  const details = [];
+
+  for (let i = 0; i < 2; i++) {
+    const cand = standings[i];
+    if (strictlyUnreachable(cand, rank3, rules, roundMaxSpread, 1)) {
+      const winPts = Number(rules.winPoints ?? 2);
+      const ptsGap = cand.matchPoints - (rank3.matchPoints + winPts);
+      const worstSpread = cand.cappedSpread - roundMaxSpread;
+      const r3BestSpread = rank3.cappedSpread + roundMaxSpread;
+      const reason =
+        ptsGap > 0
+          ? `นำอันดับ 3 (${rank3.name}) ขาด ${cand.matchPoints - rank3.matchPoints} คะแนน (ต่อให้แพ้เกม ${roundNum} ก็ยังนำ)`
+          : `คะแนนนำ 1 เกม และผลต่างกรณีแย่สุด (${worstSpread >= 0 ? `+${worstSpread}` : worstSpread}) ยังเหนือกว่าอันดับ 3 กรณีดีสุด (${r3BestSpread >= 0 ? `+${r3BestSpread}` : r3BestSpread})`;
+      gibsonTeams.push(cand);
+      details.push({
+        teamId: cand.teamId,
+        code: cand.code,
+        name: cand.name,
+        rank: cand.rank,
+        matchPoints: cand.matchPoints,
+        cappedSpread: cand.cappedSpread,
+        reason,
+      });
+    }
+  }
+
+  // Non-contenders: teams ranked #4+ that mathematically cannot catch or tie Rank 3 (out of prize contention)
+  const nonContenders = [];
+  for (let i = 3; i < standings.length; i++) {
+    const t = standings[i];
+    if (strictlyUnreachable(rank3, t, rules, roundMaxSpread, 1)) {
+      nonContenders.push(t);
+    }
+  }
+
+  return {
+    enabled,
+    style,
+    isFinalQualifyingRound,
+    roundNumber: roundNum,
+    roundMaxSpread,
+    gibsonTeams,
+    nonContenders,
+    standings,
+    details,
+  };
+}
+
+/**
+ * Extract Gibsonized matches before running KOTH / Swiss on the remaining active contenders.
+ */
+function extractGibsonMatches(division, roundNumber, pool) {
+  const analysis = analyzeGibsonize(division, roundNumber);
+  if (!analysis.enabled || !analysis.isFinalQualifyingRound || analysis.gibsonTeams.length === 0) {
+    return { gibsonMatches: [], remainingPool: pool, gibsonApplied: false, analysis };
+  }
+
+  const remaining = [...pool];
+  const gibsonIds = new Set(analysis.gibsonTeams.map((g) => g.teamId));
+  const detailMap = new Map(analysis.details.map((d) => [d.teamId, d]));
+  const nonContenderIds = new Set(analysis.nonContenders.map((nc) => nc.teamId));
+
+  // Pull Gibsonized teams out of the active pool
+  const pulledGibsons = [];
+  for (const g of analysis.gibsonTeams) {
+    const idx = remaining.findIndex((x) => x.teamId === g.teamId);
+    if (idx !== -1) pulledGibsons.push(remaining.splice(idx, 1)[0]);
+  }
+
+  const gibsonMatches = [];
+
+  if (analysis.style === 'gibson_bye') {
+    for (const g of pulledGibsons) {
+      gibsonMatches.push({
+        id: createId('m'),
+        table: 0,
+        teamAId: g.teamId,
+        teamBId: null,
+        rawA: null,
+        rawB: null,
+        overA: 0,
+        overB: 0,
+        isBye: true,
+        isRematch: false,
+        isGibson: true,
+        gibsonTeamId: g.teamId,
+        gibsonReason: detailMap.get(g.teamId)?.reason || 'การันตีเข้าชิงชนะเลิศ 100% (Gibsonize)',
+      });
+    }
+    return { gibsonMatches, remainingPool: remaining, gibsonApplied: true, analysis };
+  }
+
+  // Standard 'pair_non_contender' (tsh / A-Math official):
+  // If 2 teams are Gibsonized and fewer than 2 non-contenders exist (tiny field),
+  // pair the 2 Gibsonized teams against each other so the 3rd-place battle stays untouched.
+  const availNonContenders = remaining.filter((t) => nonContenderIds.has(t.teamId));
+  if (pulledGibsons.length === 2 && availNonContenders.length < 2) {
+    const [first, second] = orderFirstPlayer(pulledGibsons[0], pulledGibsons[1]);
+    gibsonMatches.push({
+      id: createId('m'),
+      table: 0,
+      teamAId: first.teamId,
+      teamBId: second.teamId,
+      rawA: null,
+      rawB: null,
+      overA: 0,
+      overB: 0,
+      isBye: false,
+      isRematch: first.opponents.includes(second.teamId),
+      isGibson: true,
+      gibsonTeamId: pulledGibsons[0].teamId,
+      gibsonTeamIds: [pulledGibsons[0].teamId, pulledGibsons[1].teamId],
+      gibsonReason: 'ทั้งอันดับ 1 และ 2 การันตีเข้าชิง 100% — จับคู่กันเองเพื่อไม่กระทบการแย่งอันดับ 3',
+    });
+    return { gibsonMatches, remainingPool: remaining, gibsonApplied: true, analysis };
+  }
+
+  // Pair each Gibsonized team with the highest-ranked non-contender (preferring no rematch among non-contenders;
+  // if no mathematically eliminated non-contenders exist yet, pick the lowest-ranked team in remaining pool).
+  for (const g of pulledGibsons) {
+    const ncCandidates = remaining.filter((t) => nonContenderIds.has(t.teamId));
+    let opp = null;
+    if (ncCandidates.length > 0) {
+      opp = ncCandidates.find((t) => !g.opponents.includes(t.teamId)) || ncCandidates[0];
+    } else if (remaining.length > 0) {
+      // Fallback: lowest-ranked team (preferring no rematch from bottom)
+      for (let i = remaining.length - 1; i >= 0; i--) {
+        if (!g.opponents.includes(remaining[i].teamId)) {
+          opp = remaining[i];
+          break;
+        }
+      }
+      if (!opp) opp = remaining[remaining.length - 1];
+    }
+
+    if (opp) {
+      const oppIdx = remaining.findIndex((x) => x.teamId === opp.teamId);
+      if (oppIdx !== -1) remaining.splice(oppIdx, 1);
+      const [first, second] = orderFirstPlayer(g, opp);
+      gibsonMatches.push({
+        id: createId('m'),
+        table: 0,
+        teamAId: first.teamId,
+        teamBId: second.teamId,
+        rawA: null,
+        rawB: null,
+        overA: 0,
+        overB: 0,
+        isBye: false,
+        isRematch: first.opponents.includes(second.teamId),
+        isGibson: true,
+        gibsonTeamId: g.teamId,
+        gibsonReason: detailMap.get(g.teamId)?.reason || 'การันตีเข้าชิงชนะเลิศ 100% (Gibsonize)',
+      });
+    } else {
+      // Edge fallback: no opponent left
+      gibsonMatches.push({
+        id: createId('m'),
+        table: 0,
+        teamAId: g.teamId,
+        teamBId: null,
+        rawA: null,
+        rawB: null,
+        overA: 0,
+        overB: 0,
+        isBye: true,
+        isRematch: false,
+        isGibson: true,
+        gibsonTeamId: g.teamId,
+        gibsonReason: detailMap.get(g.teamId)?.reason || 'การันตีเข้าชิงชนะเลิศ 100% (Gibsonize)',
+      });
+    }
+  }
+
+  return { gibsonMatches, remainingPool: remaining, gibsonApplied: true, analysis };
+}
+
+/**
  * Generate King of the Hill (KOTH) pairings per Rule 2.2:
- * Rank 1 vs Rank 2, Rank 3 vs Rank 4, ...
+ * Rank 1 vs Rank 2, Rank 3 vs Rank 4, ... (with automatic Round 5 Gibsonization when enabled)
  */
 function generateKothPairings(division, roundNumber) {
   const standings = calculateStandings(division, roundNumber - 1);
-  const pool = [...standings];
+  let pool = [...standings];
   let byeTeam = null;
 
-  const byeIdx = pickByeIndex(pool);
-  if (byeIdx !== -1) {
-    byeTeam = pool.splice(byeIdx, 1)[0];
+  // If odd count and standard non-contender Gibsonize (or no Gibsonize), pick Bye first from non-Gibsonized lowest-ranked team
+  const preAnalysis = analyzeGibsonize(division, roundNumber);
+  const gibsonIdSet = new Set(
+    preAnalysis.enabled && preAnalysis.isFinalQualifyingRound
+      ? preAnalysis.gibsonTeams.map((g) => g.teamId)
+      : []
+  );
+
+  if (preAnalysis.style !== 'gibson_bye' && pool.length % 2 === 1) {
+    const eligibleForBye = pool.filter((t) => !gibsonIdSet.has(t.teamId));
+    const byeIdxInElig = pickByeIndex(eligibleForBye);
+    if (byeIdxInElig !== -1) {
+      const picked = eligibleForBye[byeIdxInElig];
+      const realIdx = pool.findIndex((t) => t.teamId === picked.teamId);
+      if (realIdx !== -1) byeTeam = pool.splice(realIdx, 1)[0];
+    }
+  }
+
+  const { gibsonMatches, remainingPool, gibsonApplied } = extractGibsonMatches(division, roundNumber, pool);
+  pool = remainingPool;
+
+  // In gibson_bye mode, if remaining pool is now odd, assign 1 normal Bye to lowest-ranked non-bye team
+  if (!byeTeam && pool.length % 2 === 1) {
+    const byeIdx = pickByeIndex(pool);
+    if (byeIdx !== -1) {
+      byeTeam = pool.splice(byeIdx, 1)[0];
+    }
   }
 
   const matches = [];
   let table = 1;
+
+  // Active contenders play on top boards (Board 1, 2, ...) so the battle for Finals & 3rd place is front and center
   for (let i = 0; i < pool.length; i += 2) {
     const [first, second] = orderFirstPlayer(pool[i], pool[i + 1]);
     const isRematch = first.opponents.includes(second.teamId);
@@ -471,6 +729,18 @@ function generateKothPairings(division, roundNumber) {
     });
   }
 
+  // Place Gibsonized playing matches next, then Gibson BYE / normal BYE at the end
+  const gibsonPlaying = gibsonMatches.filter((m) => !m.isBye);
+  const gibsonByes = gibsonMatches.filter((m) => m.isBye);
+  for (const gm of gibsonPlaying) {
+    gm.table = table++;
+    matches.push(gm);
+  }
+  for (const gb of gibsonByes) {
+    gb.table = table++;
+    matches.push(gb);
+  }
+
   if (byeTeam) {
     matches.push({
       id: createId('m'),
@@ -486,20 +756,42 @@ function generateKothPairings(division, roundNumber) {
     });
   }
 
-  return matches;
+  return { matches, gibsonApplied };
 }
 
 /**
- * Generate Swiss (No-Rematch preference) pairings with backtracking
+ * Generate Swiss (No-Rematch preference) pairings with backtracking (with automatic Round 5 Gibsonization when enabled)
  */
 function generateSwissPairings(division, roundNumber) {
   const standings = calculateStandings(division, roundNumber - 1);
-  const pool = [...standings];
+  let pool = [...standings];
   let byeTeam = null;
 
-  const byeIdx = pickByeIndex(pool);
-  if (byeIdx !== -1) {
-    byeTeam = pool.splice(byeIdx, 1)[0];
+  const preAnalysis = analyzeGibsonize(division, roundNumber);
+  const gibsonIdSet = new Set(
+    preAnalysis.enabled && preAnalysis.isFinalQualifyingRound
+      ? preAnalysis.gibsonTeams.map((g) => g.teamId)
+      : []
+  );
+
+  if (preAnalysis.style !== 'gibson_bye' && pool.length % 2 === 1) {
+    const eligibleForBye = pool.filter((t) => !gibsonIdSet.has(t.teamId));
+    const byeIdxInElig = pickByeIndex(eligibleForBye);
+    if (byeIdxInElig !== -1) {
+      const picked = eligibleForBye[byeIdxInElig];
+      const realIdx = pool.findIndex((t) => t.teamId === picked.teamId);
+      if (realIdx !== -1) byeTeam = pool.splice(realIdx, 1)[0];
+    }
+  }
+
+  const { gibsonMatches, remainingPool, gibsonApplied } = extractGibsonMatches(division, roundNumber, pool);
+  pool = remainingPool;
+
+  if (!byeTeam && pool.length % 2 === 1) {
+    const byeIdx = pickByeIndex(pool);
+    if (byeIdx !== -1) {
+      byeTeam = pool.splice(byeIdx, 1)[0];
+    }
   }
 
   const pairs = [];
@@ -542,6 +834,17 @@ function generateSwissPairings(division, roundNumber) {
     });
   }
 
+  const gibsonPlaying = gibsonMatches.filter((m) => !m.isBye);
+  const gibsonByes = gibsonMatches.filter((m) => m.isBye);
+  for (const gm of gibsonPlaying) {
+    gm.table = table++;
+    matches.push(gm);
+  }
+  for (const gb of gibsonByes) {
+    gb.table = table++;
+    matches.push(gb);
+  }
+
   if (byeTeam) {
     matches.push({
       id: createId('m'),
@@ -557,7 +860,7 @@ function generateSwissPairings(division, roundNumber) {
     });
   }
 
-  return matches;
+  return { matches, gibsonApplied };
 }
 
 /**
@@ -731,19 +1034,25 @@ export function generateNextRound(division, modeOverride = null) {
   const mode = modeOverride || (nextRoundNum === 1 ? 'random' : division.rules.pairingMode || 'koth');
 
   let matches;
+  let gibsonApplied = false;
   if (mode === 'manual_draw') {
     matches = generateManualDrawPairings(division);
   } else if (mode === 'random') {
     matches = generateRandomPairings(division);
   } else if (mode === 'swiss') {
-    matches = generateSwissPairings(division, nextRoundNum);
+    const res = generateSwissPairings(division, nextRoundNum);
+    matches = res.matches;
+    gibsonApplied = res.gibsonApplied;
   } else {
-    matches = generateKothPairings(division, nextRoundNum);
+    const res = generateKothPairings(division, nextRoundNum);
+    matches = res.matches;
+    gibsonApplied = res.gibsonApplied;
   }
 
   return {
     roundNumber: nextRoundNum,
     mode,
+    gibsonApplied,
     maxSpread: getRoundMaxSpread(division.rules, nextRoundNum),
     createdAt: new Date().toISOString(),
     matches,

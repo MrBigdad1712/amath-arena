@@ -9,7 +9,8 @@ import {
   generateNextRound,
   generateRoundRobinSchedule,
   getRoundMaxSpread,
-} from './engine.js?v=20261201c';
+  analyzeGibsonize,
+} from './engine.js?v=20261201d';
 import { renderQRSvg } from './qr.js';
 import {
   parseTeamsText,
@@ -40,7 +41,7 @@ import {
   encodeSnapshot,
   decodeSnapshot,
   buildViewerUrl,
-} from './sync.js?v=20261201c';
+} from './sync.js?v=20261201d';
 
 const STORAGE_KEY = 'amath_arena_state_v1';
 
@@ -1077,12 +1078,66 @@ function renderRoundsTab(panel, div, standings) {
     const prevStandings = calculateStandings(div, currentRound.roundNumber - 1);
     const prevRankMap = new Map(prevStandings.map((s) => [s.teamId, s]));
     const allCompleted = currentRound.matches.every((m) => evaluateMatch(m, div.rules, currentRound.maxSpread).completed);
+    const nextIsFinalQual =
+      div.rules.pairingMode !== 'round_robin' &&
+      div.rounds.length === Number(div.rules.qualifyingRounds || 5) - 1 &&
+      currentRound.roundNumber === div.rounds.length;
+    const gibsonPreview = nextIsFinalQual ? analyzeGibsonize(div, Number(div.rules.qualifyingRounds || 5)) : null;
+
+    const gibsonPreRoundHtml = gibsonPreview
+      ? `
+        <div class="gibson-panel ${gibsonPreview.gibsonTeams.length > 0 && gibsonPreview.enabled ? '' : 'neutral'}">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:${gibsonPreview.details.length ? '10px' : '0'};">
+            <div>
+              <strong>ระบบ Gibsonize รอบที่ ${gibsonPreview.roundNumber} (Max ผลต่าง ±${gibsonPreview.roundMaxSpread})</strong>
+              <div style="font-size:12.5px;margin-top:2px;opacity:0.9;">
+                ${
+                  !allCompleted
+                    ? 'กรอกคะแนนเกมที่ 4 ให้ครบทุกโต๊ะเพื่อคำนวณสถานะ Gibsonize อย่างแม่นยำ (ลอยลำเข้าชิง 100%)'
+                    : gibsonPreview.gibsonTeams.length > 0
+                      ? gibsonPreview.enabled
+                        ? `ตรวจพบ <strong>${gibsonPreview.gibsonTeams.length} ทีม</strong> การันตีเข้าชิง 100% แล้ว! ระบบจะใช้ Gibsonize ให้อัตโนมัติตอนกดประกบคู่เกมที่ ${gibsonPreview.roundNumber}`
+                        : `ตรวจพบ ${gibsonPreview.gibsonTeams.length} ทีมที่เข้าเงื่อนไข Gibsonize แต่ตอนนี้ตั้งค่าปิดไว้ (ติ๊กเปิดด้านขวาเพื่อใช้งาน)`
+                      : `ตรวจเช็กแล้ว: ยังไม่มีทีมที่คะแนนขาด 100% (อันดับ 3 ยังมีสิทธิ์ไล่ทันในเกมที่ ${gibsonPreview.roundNumber}) — จะประกบคู่ตามระบบ ${esc(modeLabel(div.rules.pairingMode))} ปกติ`
+                }
+              </div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;cursor:pointer;font-size:13px;">
+                <input type="checkbox" id="chk-quick-gibson-r5" ${div.rules.gibsonizeR5 !== false ? 'checked' : ''} />
+                เปิด Gibsonize เกม ${gibsonPreview.roundNumber}
+              </label>
+              <select class="select" id="sel-quick-gibson-style" style="width:auto;min-height:34px;font-size:12.5px;padding:4px 8px;" ${div.rules.gibsonizeR5 === false ? 'disabled' : ''}>
+                <option value="pair_non_contender" ${(div.rules.gibsonizeStyle || 'pair_non_contender') === 'pair_non_contender' ? 'selected' : ''}>จับคู่ทีมหมดลุ้นรางวัล (มาตรฐาน A-Math)</option>
+                <option value="gibson_bye" ${div.rules.gibsonizeStyle === 'gibson_bye' ? 'selected' : ''}>พักรอชิงชนะเลิศ (Gibson BYE)</option>
+              </select>
+            </div>
+          </div>
+          ${
+            gibsonPreview.details.length > 0
+              ? `<div style="display:flex;flex-direction:column;gap:6px;">
+                  ${gibsonPreview.details
+                    .map(
+                      (d) => `<div style="background:#FFFFFF;border:1px solid #E9D5FF;border-radius:8px;padding:8px 10px;">
+                        <span class="badge badge-purple">GIBSON</span>
+                        <strong>${esc(d.code)} ${esc(d.name)}</strong>
+                        <span class="mono" style="font-size:12.5px;color:var(--color-primary);">(${d.matchPoints} คะแนน, ${fmtSigned(d.cappedSpread)})</span>
+                        <div style="font-size:12px;color:var(--color-text-muted);margin-top:2px;">${esc(d.reason)}</div>
+                      </div>`
+                    )
+                    .join('')}
+                </div>`
+              : ''
+          }
+        </div>`
+      : '';
 
     roundContentHtml = `
       <div class="round-meta-bar">
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
           <strong style="font-size:16px;">เกมที่ ${currentRound.roundNumber}</strong>
           <span class="badge badge-blue">${esc(modeLabel(currentRound.mode))}</span>
+          ${currentRound.gibsonApplied ? `<span class="badge badge-purple">Gibsonize ทำงาน ✓</span>` : ''}
           <label class="max-spread-inline" title="กำหนดผลต่างคะแนนสูงสุดสำหรับเกมนี้">
             <span>Max ผลต่างรอบนี้:</span>
             <input type="number" id="in-round-max-spread" min="0" step="10" value="${esc(currentRound.maxSpread)}" />
@@ -1103,18 +1158,21 @@ function renderRoundsTab(panel, div, standings) {
             const tA = teamMap.get(m.teamAId) || { code: '?', name: 'ไม่พบทีม', school: '' };
             const ev = evaluateMatch(m, div.rules, currentRound.maxSpread);
             const rA = prevRankMap.get(m.teamAId);
+            const isAGibson = Boolean(
+              m.isGibson && (m.gibsonTeamId === m.teamAId || (Array.isArray(m.gibsonTeamIds) && m.gibsonTeamIds.includes(m.teamAId)))
+            );
 
             if (m.isBye) {
               return `
-                <div class="match-card bye-card completed">
+                <div class="match-card bye-card ${m.isGibson ? 'gibson-card' : ''} completed">
                   <div class="board-num"><small>โต๊ะ</small><span>${m.table}</span></div>
                   <div class="team-side">
                     <div class="team-name">
-                      <span class="badge badge-blue">BYE</span>
+                      ${m.isGibson ? `<span class="badge badge-purple">GIBSON BYE</span>` : `<span class="badge badge-blue">BYE</span>`}
                       ${m.drawA ? `<span class="badge badge-gray">ฉลาก #${m.drawA}</span>` : ''}
                       ${esc(tA.code)} ${esc(tA.name)}
                     </div>
-                    <div class="team-sub">${esc(tA.school || '-')} • ชนะบายอัตโนมัติ</div>
+                    <div class="team-sub">${esc(tA.school || '-')} • ${m.isGibson ? esc(m.gibsonReason || 'การันตีเข้าชิงชนะเลิศ 100% — พักรอชิง') : 'ชนะบายอัตโนมัติ'}</div>
                   </div>
                   <div class="match-summary">
                     <span class="badge badge-green">+${ev.pointsA} คะแนนสะสม</span>
@@ -1125,17 +1183,22 @@ function renderRoundsTab(panel, div, standings) {
 
             const tB = teamMap.get(m.teamBId) || { code: '?', name: 'ไม่พบทีม', school: '' };
             const rB = prevRankMap.get(m.teamBId);
+            const isBGibson = Boolean(
+              m.isGibson && (m.gibsonTeamId === m.teamBId || (Array.isArray(m.gibsonTeamIds) && m.gibsonTeamIds.includes(m.teamBId)))
+            );
 
             return `
-              <div class="match-card ${ev.completed ? 'completed' : ''}" data-match-id="${esc(m.id)}">
+              <div class="match-card ${ev.completed ? 'completed' : ''} ${m.isGibson ? 'gibson-card' : ''}" data-match-id="${esc(m.id)}">
                 <div class="board-num">
                   <small>โต๊ะ</small>
                   <span>${m.table}</span>
+                  ${m.isGibson ? `<span class="badge badge-purple" style="margin-top:4px;font-size:10px;" title="${esc(m.gibsonReason || 'Gibsonize')}">GIBSON</span>` : ''}
                   ${m.isRematch ? `<span class="badge badge-gold" style="margin-top:4px;font-size:10px;">เจอซ้ำ</span>` : ''}
                 </div>
 
                 <div class="team-side right">
                   <div class="team-name">
+                    ${isAGibson ? `<span class="badge badge-purple" title="${esc(m.gibsonReason || 'การันตีเข้าชิง 100%')}">GIBSON</span>` : ''}
                     ${currentRound.roundNumber > 1 && rA ? `<span class="badge badge-gray">#${rA.rank}</span>` : ''}
                     ${currentRound.roundNumber === 1 && m.drawA ? `<span class="badge badge-blue">ฉลาก #${m.drawA}</span>` : ''}
                     ${esc(tA.code)} ${esc(tA.name)}
@@ -1164,6 +1227,7 @@ function renderRoundsTab(panel, div, standings) {
                 <div class="team-side">
                   <div class="team-name">
                     ${esc(tB.code)} ${esc(tB.name)}
+                    ${isBGibson ? `<span class="badge badge-purple" title="${esc(m.gibsonReason || 'การันตีเข้าชิง 100%')}">GIBSON</span>` : ''}
                     ${currentRound.roundNumber === 1 && m.drawB ? `<span class="badge badge-gray">ฉลาก #${m.drawB}</span>` : ''}
                     ${currentRound.roundNumber > 1 && rB ? `<span class="badge badge-gray">#${rB.rank}</span>` : ''}
                   </div>
@@ -1178,6 +1242,8 @@ function renderRoundsTab(panel, div, standings) {
           .join('')}
       </div>
 
+      ${gibsonPreRoundHtml}
+
       <div style="margin-top:18px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
         <div style="font-size:13px;color:var(--color-text-muted);">
           * หากเกินเวลา 22 นาที ใส่จำนวนนาทีที่เกิน (เศษนาทีนับเป็น 1 นาที) ระบบหักนาทีละ -${div.rules.overtimePenaltyPerMin} แต้มให้อัตโนมัติ
@@ -1185,7 +1251,7 @@ function renderRoundsTab(panel, div, standings) {
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           ${
             allCompleted && canGenerateNext && div.rules.pairingMode !== 'round_robin'
-              ? `<button class="btn btn-success" id="btn-gen-next-bottom" type="button">จัดอันดับ &amp; ประกบคู่เกมที่ ${div.rounds.length + 1} (${div.rules.pairingMode === 'swiss' ? 'Swiss' : 'KOTH'}) →</button>`
+              ? `<button class="btn btn-success" id="btn-gen-next-bottom" type="button">จัดอันดับ &amp; ประกบคู่เกมที่ ${div.rounds.length + 1} (${div.rules.pairingMode === 'swiss' ? 'Swiss' : 'KOTH'}${gibsonPreview && gibsonPreview.enabled && gibsonPreview.gibsonTeams.length > 0 ? ' + Gibsonize' : ''}) →</button>`
               : ''
           }
           ${
@@ -1365,7 +1431,10 @@ function renderRoundsTab(panel, div, standings) {
       div.rounds.push(newRound);
       selectedRoundNumber = newRound.roundNumber;
       persistState();
-      showToast(`ประกบคู่เกมที่ ${newRound.roundNumber} (${modeLabel(newRound.mode)}) เรียบร้อยค่ะ`, 'success');
+      showToast(
+        `ประกบคู่เกมที่ ${newRound.roundNumber} (${modeLabel(newRound.mode)}${newRound.gibsonApplied ? ' + Gibsonize' : ''}) เรียบร้อยค่ะ`,
+        'success'
+      );
       renderAll();
     } catch (err) {
       showToast(err.message, 'error');
@@ -1391,6 +1460,21 @@ function renderRoundsTab(panel, div, standings) {
   document.getElementById('btn-go-finals')?.addEventListener('click', () => {
     activeTab = 'finals';
     renderMain();
+  });
+
+  // Quick Gibsonize Round 5 toggle & style selector (right on Round 4 panel)
+  document.getElementById('chk-quick-gibson-r5')?.addEventListener('change', (e) => {
+    div.rules.gibsonizeR5 = Boolean(e.target.checked);
+    persistState();
+    showToast(div.rules.gibsonizeR5 ? 'เปิดใช้ระบบ Gibsonize ในเกมที่ 5 แล้วค่ะ' : 'ปิดระบบ Gibsonize ในเกมที่ 5 แล้วค่ะ', 'info');
+    renderAll();
+  });
+
+  document.getElementById('sel-quick-gibson-style')?.addEventListener('change', (e) => {
+    div.rules.gibsonizeStyle = e.target.value;
+    persistState();
+    showToast('เปลี่ยนรูปแบบ Gibsonize เรียบร้อยค่ะ', 'success');
+    renderAll();
   });
 
   // Inline Max Spread editor for current round
@@ -1476,6 +1560,14 @@ function renderMatchSummaryHtml(ev, maxSpread) {
    ============================================================ */
 function renderStandingsTab(panel, div, standings) {
   const hasCriticalTie = standings.some((s) => s.isCriticalTie);
+  const qualRounds = Number(div.rules.qualifyingRounds || 5);
+  const gibsonCheck =
+    div.rules.pairingMode !== 'round_robin' && div.rounds.length >= qualRounds - 1
+      ? analyzeGibsonize(div, qualRounds)
+      : null;
+  const gibsonIdSet = new Set(
+    gibsonCheck && gibsonCheck.enabled ? gibsonCheck.gibsonTeams.map((g) => g.teamId) : []
+  );
   const filtered = standings.filter((s) => {
     if (!standingsSearch.trim()) return true;
     const q = standingsSearch.trim().toLowerCase();
@@ -1548,6 +1640,7 @@ function renderStandingsTab(panel, div, standings) {
                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                               <strong>${esc(s.code)} ${esc(s.name)}</strong>
                               ${zoneTag}
+                              ${gibsonIdSet.has(s.teamId) ? `<span class="badge badge-purple" title="การันตีเข้าชิงชนะเลิศ 100% ก่อนเกมที่ ${qualRounds} (Gibsonize)">GIBSON</span>` : ''}
                               ${s.isCriticalTie ? `<span class="badge badge-red">คะแนนเท่ากัน</span>` : ''}
                             </div>
                             <div style="font-size:12px;color:var(--color-text-muted);">
@@ -1999,6 +2092,20 @@ function renderSettingsTab(panel, div) {
               <option value="0" ${!div.rules.avoidSameSchoolR1 ? 'selected' : ''}>ปิด (สุ่มอิสระ 100%)</option>
             </select>
           </div>
+          <div class="field">
+            <label>ระบบ Gibsonize รอบสุดท้าย (เกมที่ ${numRounds})</label>
+            <select class="select" id="set-gibson-r5">
+              <option value="1" ${div.rules.gibsonizeR5 !== false ? 'selected' : ''}>เปิด (ลอยลำเข้าชิง 100% ดึงแยกคู่)</option>
+              <option value="0" ${div.rules.gibsonizeR5 === false ? 'selected' : ''}>ปิด (ประกบคู่ KOTH/Swiss ปกติ)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>วิธีจัดคู่ทีมที่ได้ Gibsonize</label>
+            <select class="select" id="set-gibson-style">
+              <option value="pair_non_contender" ${(div.rules.gibsonizeStyle || 'pair_non_contender') === 'pair_non_contender' ? 'selected' : ''}>จับคู่ทีมหมดลุ้นรางวัล (มาตรฐานสากล A-Math)</option>
+              <option value="gibson_bye" ${div.rules.gibsonizeStyle === 'gibson_bye' ? 'selected' : ''}>พักรอชิงชนะเลิศ (Gibson BYE +2/+100)</option>
+            </select>
+          </div>
         </div>
 
         <h3 style="font-size:14px;margin:16px 0 10px;color:var(--color-primary);">กำหนดแต้ม Max ผลต่างสูงสุดแต่ละเกม (กรอกแก้ได้อิสระ — ใส่ 0 หากไม่จำกัด)</h3>
@@ -2104,6 +2211,8 @@ function renderSettingsTab(panel, div) {
     div.rules.byeSpread = Number(document.getElementById('set-bye-spread').value ?? 100);
     div.rules.overtimePenaltyPerMin = Math.max(0, Number(document.getElementById('set-overtime-pen').value ?? 10));
     div.rules.avoidSameSchoolR1 = document.getElementById('set-avoid-school').value === '1';
+    div.rules.gibsonizeR5 = document.getElementById('set-gibson-r5').value === '1';
+    div.rules.gibsonizeStyle = document.getElementById('set-gibson-style').value || 'pair_non_contender';
 
     const newSpreads = [];
     panel.querySelectorAll('[data-max-round]').forEach((inp) => {
@@ -2857,7 +2966,7 @@ function printRoundSheet(div, round) {
   area.innerHTML = `
     <h1>${esc(state.tournamentName)} — ${esc(div.name)}</h1>
     <div class="print-meta">
-      ใบประกบคู่และบันทึกคะแนน <strong>เกมที่ ${round.roundNumber}</strong> (${esc(modeLabel(round.mode))}) • Max ผลต่างสูงสุด ±${round.maxSpread} แต้ม • เวลาฝ่ายละ ${div.rules.timeLimitMinutes} นาที (เกินเวลาหัก -${div.rules.overtimePenaltyPerMin}/นาที)
+      ใบประกบคู่และบันทึกคะแนน <strong>เกมที่ ${round.roundNumber}</strong> (${esc(modeLabel(round.mode))}${round.gibsonApplied ? ' + Gibsonize' : ''}) • Max ผลต่างสูงสุด ±${round.maxSpread} แต้ม • เวลาฝ่ายละ ${div.rules.timeLimitMinutes} นาที (เกินเวลาหัก -${div.rules.overtimePenaltyPerMin}/นาที)
     </div>
     <table>
       <thead>
@@ -2879,13 +2988,13 @@ function printRoundSheet(div, round) {
             const ev = evaluateMatch(m, div.rules, round.maxSpread);
             if (m.isBye) {
               return `<tr>
-                <td style="text-align:center;font-weight:700;">${m.table}</td>
+                <td style="text-align:center;font-weight:700;">${m.table}${m.isGibson ? '<br/><small>GIBSON</small>' : ''}</td>
                 <td><strong>${m.drawA ? `[#${m.drawA}] ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</strong><br/><small>${esc(tA?.school || '')}</small></td>
-                <td colspan="5" style="text-align:center;font-weight:700;">ชนะบาย (BYE) — ได้ +${div.rules.byePoints} คะแนนสะสม, +${div.rules.byeSpread} แต้มผลต่าง</td>
+                <td colspan="5" style="text-align:center;font-weight:700;">${m.isGibson ? 'GIBSON BYE (การันตีเข้าชิง 100%)' : 'ชนะบาย (BYE)'} — ได้ +${div.rules.byePoints} คะแนนสะสม, +${div.rules.byeSpread} แต้มผลต่าง</td>
               </tr>`;
             }
             return `<tr>
-              <td style="text-align:center;font-weight:700;">${m.table}</td>
+              <td style="text-align:center;font-weight:700;">${m.table}${m.isGibson ? '<br/><small>GIBSON</small>' : ''}</td>
               <td><strong>${m.drawA ? `[#${m.drawA}] ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</strong><br/><small>${esc(tA?.school || '')}</small></td>
               <td style="text-align:center;">${ev.completed ? ev.netA : ''}</td>
               <td></td>
@@ -3561,7 +3670,7 @@ function renderLiveViewer(isRealtime) {
     } else {
       bodyHtml = `
         <div class="alert alert-info" style="margin-bottom:12px;">
-          <div><strong>ใบประกบคู่ เกมที่ ${latestRound.roundNumber}</strong> (${esc(modeLabel(latestRound.mode))}) • Max ผลต่าง ±${latestRound.maxSpread}</div>
+          <div><strong>ใบประกบคู่ เกมที่ ${latestRound.roundNumber}</strong> (${esc(modeLabel(latestRound.mode))}${latestRound.gibsonApplied ? ' + Gibsonize' : ''}) • Max ผลต่าง ±${latestRound.maxSpread}</div>
         </div>
         <div class="match-list">
           ${latestRound.matches
@@ -3572,15 +3681,15 @@ function renderLiveViewer(isRealtime) {
               const hl = matchesSearch(tA) || matchesSearch(tB);
               if (m.isBye) {
                 return `
-                  <div class="match-card bye-card ${hl ? 'my-team-highlight' : ''}">
-                    <div class="board-num"><small>โต๊ะ</small><span>BYE</span></div>
-                    <div class="team-side"><div class="team-name">${m.drawA ? `<span class="badge badge-gray">#${m.drawA}</span> ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</div><div class="team-sub">${esc(tA?.school || '')} • ชนะบาย (+${ev.pointsA} คะแนน)</div></div>
+                  <div class="match-card bye-card ${m.isGibson ? 'gibson-card' : ''} ${hl ? 'my-team-highlight' : ''}">
+                    <div class="board-num"><small>โต๊ะ</small><span>${m.isGibson ? 'GIB' : 'BYE'}</span></div>
+                    <div class="team-side"><div class="team-name">${m.isGibson ? `<span class="badge badge-purple">GIBSON</span> ` : ''}${m.drawA ? `<span class="badge badge-gray">#${m.drawA}</span> ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</div><div class="team-sub">${esc(tA?.school || '')} • ${m.isGibson ? 'การันตีเข้าชิง 100% (พักรอชิง)' : `ชนะบาย (+${ev.pointsA} คะแนน)`}</div></div>
                     <span class="badge badge-blue">+${ev.cappedSpreadA} แต้ม</span>
                   </div>`;
               }
               return `
-                <div class="match-card ${ev.completed ? 'completed' : ''} ${hl ? 'my-team-highlight' : ''}">
-                  <div class="board-num"><small>โต๊ะ</small><span>${m.table}</span></div>
+                <div class="match-card ${ev.completed ? 'completed' : ''} ${m.isGibson ? 'gibson-card' : ''} ${hl ? 'my-team-highlight' : ''}">
+                  <div class="board-num"><small>โต๊ะ</small><span>${m.table}</span>${m.isGibson ? `<span class="badge badge-purple" style="margin-top:3px;font-size:10px;">GIBSON</span>` : ''}</div>
                   <div class="team-side right">
                     <div class="team-name">${latestRound.roundNumber === 1 && m.drawA ? `<span class="badge badge-blue">#${m.drawA}</span> ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</div>
                     <div class="team-sub">${esc(tA?.school || '')} (เริ่มก่อน)</div>

@@ -9,15 +9,16 @@ import {
   generateNextRound,
   generateRoundRobinSchedule,
   getRoundMaxSpread,
+  getTableLabel,
   analyzeGibsonize,
-} from './engine.js?v=20261201g';
-import { renderQRSvg } from './qr.js?v=20261201g';
+} from './engine.js?v=20261202a';
+import { renderQRSvg } from './qr.js?v=20261202a';
 import {
   parseTeamsText,
   exportStandingsCsv,
   exportRoundPairingsCsv,
   exportSampleTemplateCsv,
-} from './excel.js';
+} from './excel.js?v=20261202a';
 import {
   loadSyncConfig,
   saveSyncConfig,
@@ -41,7 +42,7 @@ import {
   encodeSnapshot,
   decodeSnapshot,
   buildViewerUrl,
-} from './sync.js?v=20261201g';
+} from './sync.js?v=20261202a';
 
 const STORAGE_KEY = 'amath_arena_state_v1';
 
@@ -776,14 +777,15 @@ function analyzeRound1Draw(div) {
   return { n, byNumber, duplicates, outOfRange, missingNumbers, assignedValidCount, isComplete };
 }
 
-function formatDrawBoardTag(num, totalTeams) {
+function formatDrawBoardTag(div, num, totalTeams) {
   if (!Number.isInteger(num) || num < 1 || num > totalTeams) return '<span style="color:var(--color-text-muted);font-size:12px;">-</span>';
   const table = Math.ceil(num / 2);
+  const tbl = esc(getTableLabel(div, table));
   if (totalTeams % 2 === 1 && num === totalTeams) {
-    return `<span class="badge badge-blue">โต๊ะ ${table} (BYE)</span>`;
+    return `<span class="badge badge-blue">โต๊ะ ${tbl} (BYE)</span>`;
   }
   const role = num % 2 === 1 ? 'เริ่มก่อน (1st)' : 'เริ่มหลัง (2nd)';
-  return `<span class="badge badge-gray">โต๊ะ ${table} • ${role}</span>`;
+  return `<span class="badge badge-gray">โต๊ะ ${tbl} • ${role}</span>`;
 }
 
 function renderRound1DrawStatusHtml(drawInfo) {
@@ -817,12 +819,13 @@ function renderRound1DrawStatusHtml(drawInfo) {
     </div>`;
 }
 
-function renderRound1DrawPreviewHtml(drawInfo) {
+function renderRound1DrawPreviewHtml(div, drawInfo) {
   const { n, byNumber } = drawInfo;
   const totalBoards = Math.ceil(n / 2);
   const rows = [];
 
   for (let b = 1; b <= totalBoards; b++) {
+    const tbl = esc(getTableLabel(div, b));
     const numA = b * 2 - 1;
     const numB = b * 2;
     const arrA = byNumber.get(numA) || [];
@@ -834,7 +837,7 @@ function renderRound1DrawPreviewHtml(drawInfo) {
       // Odd BYE board
       rows.push(`
         <div class="draw-preview-card ${tA ? 'ready' : ''}">
-          <div class="draw-preview-board">โต๊ะ ${b}</div>
+          <div class="draw-preview-board">โต๊ะ ${tbl}</div>
           <div>
             <span class="badge badge-blue">#${numA}</span>
             ${tA ? `<strong>${esc(tA.code)} ${esc(tA.name)}</strong>` : arrA.length > 1 ? `<span style="color:var(--color-danger);font-weight:700;">ซ้ำ ${arrA.length} ทีม</span>` : `<span style="color:var(--color-text-muted);">รอหมายเลข #${numA}</span>`}
@@ -854,7 +857,7 @@ function renderRound1DrawPreviewHtml(drawInfo) {
 
     rows.push(`
       <div class="draw-preview-card ${tA && tB ? 'ready' : ''}">
-        <div class="draw-preview-board">โต๊ะ ${b}</div>
+        <div class="draw-preview-board">โต๊ะ ${tbl}</div>
         <div>
           <span class="badge badge-blue">#${numA}</span>
           ${tA ? `<strong>${esc(tA.code)} ${esc(tA.name)}</strong>` : arrA.length > 1 ? `<span style="color:var(--color-danger);font-weight:700;">ซ้ำ ${arrA.length} ทีม</span>` : `<span style="color:var(--color-text-muted);">รอหมายเลข #${numA}</span>`}
@@ -954,7 +957,7 @@ function renderRoundsTab(panel, div, standings) {
                           <div style="font-size:12px;color:var(--color-text-muted);">${esc(t.school || '-')}</div>
                         </td>
                         <td data-draw-board-tag="${esc(t.id)}">
-                          ${isDup ? `<span class="badge badge-red">เลข #${val} ซ้ำ</span>` : isOut ? `<span class="badge badge-red">ต้องเป็น 1–${n}</span>` : formatDrawBoardTag(isNum ? val : null, n)}
+                          ${isDup ? `<span class="badge badge-red">เลข #${val} ซ้ำ</span>` : isOut ? `<span class="badge badge-red">ต้องเป็น 1–${n}</span>` : formatDrawBoardTag(div, isNum ? val : null, n)}
                         </td>
                       </tr>`;
                   })
@@ -983,10 +986,11 @@ function renderRoundsTab(panel, div, standings) {
               })
               .join('');
 
+          const tblLabel = esc(getTableLabel(div, b));
           if (numB > n) {
             slotRows.push(`
               <div class="draw-slot-card">
-                <div class="draw-preview-board">โต๊ะ ${b}<br/><small>BYE</small></div>
+                <div class="draw-preview-board">โต๊ะ ${tblLabel}<br/><small>BYE</small></div>
                 <div class="draw-slot-field">
                   <label class="draw-slot-label">หมายเลข #${numA} (ชนะบาย BYE)</label>
                   <select class="select" data-draw-slot="${numA}">${renderSlotOptions(assignedA)}</select>
@@ -997,7 +1001,7 @@ function renderRoundsTab(panel, div, standings) {
           } else {
             slotRows.push(`
               <div class="draw-slot-card">
-                <div class="draw-preview-board">โต๊ะ ${b}</div>
+                <div class="draw-preview-board">โต๊ะ ${tblLabel}</div>
                 <div class="draw-slot-field">
                   <label class="draw-slot-label">หมายเลข #${numA} (เริ่มก่อน 1st)</label>
                   <select class="select" data-draw-slot="${numA}">${renderSlotOptions(assignedA)}</select>
@@ -1024,6 +1028,7 @@ function renderRoundsTab(panel, div, standings) {
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
               <button class="btn btn-success btn-sm" id="btn-confirm-manual-draw-top" type="button" ${drawInfo.isComplete ? '' : 'disabled'}>✓ ยืนยันจับฉลาก &amp; สร้างเกมที่ 1</button>
+              <button class="btn btn-outline btn-sm" id="btn-edit-table-labels" type="button">ตั้งชื่อโต๊ะ (A1, B5...)</button>
               <button class="btn btn-outline btn-sm" id="btn-gen-next-round" type="button">หรือให้ระบบสุ่มให้ (Random)</button>
               ${
                 div.teams.length < 7
@@ -1063,7 +1068,7 @@ function renderRoundsTab(panel, div, standings) {
                 </div>
                 <div class="card-body" style="padding:12px;">
                   <div class="draw-preview-list" id="r1-draw-preview">
-                    ${renderRound1DrawPreviewHtml(drawInfo)}
+                    ${renderRound1DrawPreviewHtml(div, drawInfo)}
                   </div>
                   <div style="margin-top:14px;">
                     <button class="btn btn-success" id="btn-confirm-manual-draw-bottom" type="button" style="width:100%;" ${drawInfo.isComplete ? '' : 'disabled'}>
@@ -1147,6 +1152,7 @@ function renderRoundsTab(panel, div, standings) {
           </label>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button class="btn btn-outline btn-sm" id="btn-edit-table-labels" type="button">ตั้งชื่อโต๊ะ</button>
           <button class="btn btn-outline btn-sm" id="btn-swap-pair" type="button">สลับคู่โต๊ะ</button>
           <button class="btn btn-outline btn-sm" id="btn-print-round" type="button">พิมพ์ใบประกบคู่ (A4)</button>
           <button class="btn btn-outline btn-sm" id="btn-export-round" type="button">ส่งออก Excel</button>
@@ -1164,11 +1170,12 @@ function renderRoundsTab(panel, div, standings) {
               m.isGibson && (m.gibsonTeamId === m.teamAId || (Array.isArray(m.gibsonTeamIds) && m.gibsonTeamIds.includes(m.teamAId)))
             );
 
+            const tblLabel = esc(getTableLabel(div, m.table, m));
             if (m.isBye) {
               const byeApplied = allCompleted || currentRound.roundNumber < div.rounds.length;
               return `
                 <div class="match-card bye-card ${m.isGibson ? 'gibson-card' : ''} ${byeApplied ? 'completed' : ''}">
-                  <div class="board-num"><small>โต๊ะ</small><span>${m.table}</span></div>
+                  <div class="board-num editable" data-edit-table="${m.table}" title="คลิกเพื่อตั้งชื่อโต๊ะนี้"><small>โต๊ะ</small><span>${tblLabel}</span></div>
                   <div class="team-side">
                     <div class="team-name">
                       ${m.isGibson ? `<span class="badge badge-purple">GIBSON BYE</span>` : `<span class="badge badge-blue">BYE</span>`}
@@ -1197,9 +1204,9 @@ function renderRoundsTab(panel, div, standings) {
 
             return `
               <div class="match-card ${ev.completed ? 'completed' : ''} ${m.isGibson ? 'gibson-card' : ''}" data-match-id="${esc(m.id)}">
-                <div class="board-num">
+                <div class="board-num editable" data-edit-table="${m.table}" title="คลิกเพื่อตั้งชื่อโต๊ะนี้">
                   <small>โต๊ะ</small>
-                  <span>${m.table}</span>
+                  <span>${tblLabel}</span>
                   ${m.isGibson ? `<span class="badge badge-purple" style="margin-top:4px;font-size:10px;" title="${esc(m.gibsonReason || 'Gibsonize')}">GIBSON</span>` : ''}
                   ${m.isRematch ? `<span class="badge badge-gold" style="margin-top:4px;font-size:10px;">เจอซ้ำ</span>` : ''}
                 </div>
@@ -1300,7 +1307,7 @@ function renderRoundsTab(panel, div, standings) {
       const statusEl = document.getElementById('r1-draw-status');
       const prevEl = document.getElementById('r1-draw-preview');
       if (statusEl) statusEl.innerHTML = renderRound1DrawStatusHtml(info);
-      if (prevEl) prevEl.innerHTML = renderRound1DrawPreviewHtml(info);
+      if (prevEl) prevEl.innerHTML = renderRound1DrawPreviewHtml(div, info);
 
       // Update each input class & board tag without replacing inputs (keeps keyboard focus!)
       panel.querySelectorAll('[data-draw-team]').forEach((inp) => {
@@ -1319,7 +1326,7 @@ function renderRoundsTab(panel, div, standings) {
             ? `<span class="badge badge-red">เลข #${val} ซ้ำ</span>`
             : isOut
               ? `<span class="badge badge-red">ต้องเป็น 1–${n}</span>`
-              : formatDrawBoardTag(isNum ? val : null, n);
+              : formatDrawBoardTag(div, isNum ? val : null, n);
         }
       });
 
@@ -1426,7 +1433,7 @@ function renderRoundsTab(panel, div, standings) {
     if (lastR) {
       const missingTables = lastR.matches
         .filter((m) => !evaluateMatch(m, div.rules, lastR.maxSpread).completed)
-        .map((m) => `โต๊ะ ${m.table}`);
+        .map((m) => `โต๊ะ ${getTableLabel(div, m.table, m)}`);
       if (missingTables.length > 0) {
         showToast(`ยังกรอกคะแนนเกมที่ ${lastR.roundNumber} ไม่ครบ: ${missingTables.join(', ')}`, 'error');
         if (!confirm(`เกมที่ ${lastR.roundNumber} ยังขาดคะแนนที่ ${missingTables.join(', ')}\n\nแนะนำให้กรอกให้ครบก่อนจัดอันดับ KOTH เพื่อความถูกต้อง ยืนยันจะประกบคู่เกมถัดไปทั้งที่คะแนนยังไม่ครบใช่ไหมคะ?`)) {
@@ -1526,6 +1533,10 @@ function renderRoundsTab(panel, div, standings) {
     });
   });
 
+  document.getElementById('btn-edit-table-labels')?.addEventListener('click', () => openTableLabelsModal(div));
+  panel.querySelectorAll('[data-edit-table]').forEach((el) => {
+    el.addEventListener('click', () => openTableLabelsModal(div, Number(el.dataset.editTable)));
+  });
   document.getElementById('btn-print-round')?.addEventListener('click', () => printRoundSheet(div, currentRound));
   document.getElementById('btn-export-round')?.addEventListener('click', () => exportRoundPairingsCsv(div, currentRound));
   document.getElementById('btn-swap-pair')?.addEventListener('click', () => openSwapModal(div, currentRound));
@@ -2044,7 +2055,10 @@ function renderSettingsTab(panel, div) {
     <div class="card">
       <div class="card-header">
         <h2 class="card-title">ตั้งค่ากติกาและแต้ม Max ผลต่าง (${esc(div.name)})</h2>
-        <button class="btn btn-primary btn-sm" id="btn-save-rules" type="button">บันทึกการตั้งค่า</button>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <button class="btn btn-outline btn-sm" id="btn-settings-table-labels" type="button">ตั้งชื่อโต๊ะ (A1, B5...)</button>
+          <button class="btn btn-primary btn-sm" id="btn-save-rules" type="button">บันทึกการตั้งค่า</button>
+        </div>
       </div>
       <div class="card-body">
         <div class="form-grid" style="margin-bottom:16px;">
@@ -2206,6 +2220,8 @@ function renderSettingsTab(panel, div) {
       </div>
     </div>
   `;
+
+  document.getElementById('btn-settings-table-labels')?.addEventListener('click', () => openTableLabelsModal(div));
 
   document.getElementById('btn-save-rules').addEventListener('click', () => {
     state.tournamentName = document.getElementById('set-tourn-name').value.trim() || state.tournamentName;
@@ -2576,6 +2592,100 @@ function openSwapModal(div, round) {
   };
 }
 
+function openTableLabelsModal(div, focusTableNum = null) {
+  const maxRoundTables = (div.rounds || []).reduce((mx, r) => Math.max(mx, r.matches?.length || 0), 0);
+  const existingLen = Array.isArray(div.rules.tableLabels) ? div.rules.tableLabels.length : 0;
+  const boardCount = Math.max(Math.ceil(div.teams.length / 2), maxRoundTables, existingLen, 1);
+
+  const inputsHtml = Array.from({ length: boardCount }, (_, i) => {
+    const num = i + 1;
+    const val = Array.isArray(div.rules.tableLabels) ? (div.rules.tableLabels[i] || '') : '';
+    return `
+      <div class="field">
+        <label for="tbl-lbl-${num}">โต๊ะลำดับที่ ${num}</label>
+        <input class="input mono input-sm" id="tbl-lbl-${num}" data-tbl-idx="${i}" placeholder="${num} (เช่น A${num}, B${num})" value="${esc(val)}" maxlength="20" />
+      </div>`;
+  }).join('');
+
+  openModal(`
+    <div class="modal-header">
+      <h3>ตั้งชื่อโต๊ะแข่งขัน (${esc(div.name)})</h3>
+      <button class="btn btn-outline btn-sm" id="m-close" type="button">ปิด</button>
+    </div>
+    <div class="modal-body">
+      <p style="margin-top:0;font-size:13px;color:var(--color-text-muted);">
+        ตั้งชื่อโต๊ะเองได้อิสระ เช่น <code>A1</code>, <code>B5</code>, <code>ห้อง 201-1</code> (เว้นว่างไว้จะใช้เลขโต๊ะ 1, 2, 3... ตามปกติ) มีผลทันทีทุกหน้า ทั้งใบพิมพ์ A4, Excel, โปรเจกเตอร์ และหน้ามือถือดูผลสดค่ะ
+      </p>
+
+      <div style="background:var(--color-surface-muted);border:1px solid var(--color-border-soft);border-radius:10px;padding:12px;margin-bottom:14px;">
+        <div style="font-weight:700;font-size:13px;margin-bottom:8px;">เติมชื่อโต๊ะอัตโนมัติแบบเร็ว (Prefix + เลขเรียง)</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <input class="input mono input-sm" id="tbl-prefix-inp" style="width:110px;" placeholder="คำนำหน้า เช่น A" value="A" />
+          <span style="font-size:13px;color:var(--color-text-muted);">เริ่มเลข:</span>
+          <input class="input mono input-sm" id="tbl-start-inp" type="number" min="1" style="width:74px;" value="1" />
+          <button class="btn btn-primary btn-sm" id="btn-tbl-apply-prefix" type="button">เติมชื่ออัตโนมัติ</button>
+          <button class="btn btn-outline btn-sm" id="btn-tbl-preset-b" type="button">B1–B${boardCount}</button>
+          <button class="btn btn-danger-outline btn-sm" id="btn-tbl-reset" type="button">รีเซ็ตเป็น 1–${boardCount}</button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:10px;max-height:310px;overflow-y:auto;padding-right:4px;">
+        ${inputsHtml}
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" id="m-cancel" type="button">ยกเลิก</button>
+      <button class="btn btn-success" id="m-tbl-save" type="button">บันทึกชื่อโต๊ะ</button>
+    </div>
+  `);
+
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('m-cancel').onclick = closeModal;
+
+  const fillPrefix = (prefix, startNum) => {
+    const cleanP = String(prefix || '').trim();
+    const start = Math.max(1, Number(startNum || 1));
+    document.querySelectorAll('[data-tbl-idx]').forEach((inp) => {
+      const idx = Number(inp.dataset.tblIdx);
+      inp.value = cleanP ? `${cleanP}${start + idx}` : '';
+    });
+  };
+
+  document.getElementById('btn-tbl-apply-prefix').onclick = () => {
+    fillPrefix(document.getElementById('tbl-prefix-inp').value, document.getElementById('tbl-start-inp').value);
+  };
+  document.getElementById('btn-tbl-preset-b').onclick = () => {
+    document.getElementById('tbl-prefix-inp').value = 'B';
+    document.getElementById('tbl-start-inp').value = '1';
+    fillPrefix('B', 1);
+  };
+  document.getElementById('btn-tbl-reset').onclick = () => {
+    fillPrefix('', 1);
+  };
+
+  document.getElementById('m-tbl-save').onclick = () => {
+    const labels = [];
+    document.querySelectorAll('[data-tbl-idx]').forEach((inp) => {
+      labels[Number(inp.dataset.tblIdx)] = inp.value.trim();
+    });
+    // Trim trailing empties
+    while (labels.length > 0 && !labels[labels.length - 1]) labels.pop();
+    div.rules.tableLabels = labels;
+    persistState();
+    closeModal();
+    showToast(labels.length ? 'บันทึกชื่อโต๊ะเรียบร้อยแล้วค่ะ' : 'รีเซ็ตกลับเป็นเลขโต๊ะ 1, 2, 3... แล้วค่ะ', 'success');
+    renderAll();
+  };
+
+  if (focusTableNum && focusTableNum >= 1 && focusTableNum <= boardCount) {
+    setTimeout(() => {
+      const target = document.getElementById(`tbl-lbl-${focusTableNum}`);
+      target?.focus();
+      target?.select?.();
+    }, 50);
+  }
+}
+
 /* ============================================================
    BUILT-IN 22-MINUTE A-MATH CHESS CLOCK & 60s HOLD TIMER
    ============================================================ */
@@ -2862,7 +2972,7 @@ function renderProjector() {
             }
             return `
               <div class="proj-pair-card">
-                <div class="proj-board-badge">${m.table}</div>
+                <div class="proj-board-badge">${esc(getTableLabel(div, m.table, m))}</div>
                 <div style="flex:1;min-width:0;">
                   <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
                     <span style="font-size:18px;font-weight:700;">${esc(tA?.code)} ${esc(tA?.name)} <small style="color:#93C5FD;">(1st)</small></span>
@@ -2995,15 +3105,16 @@ function printRoundSheet(div, round) {
             const tA = teamMap.get(m.teamAId);
             const tB = teamMap.get(m.teamBId);
             const ev = evaluateMatch(m, div.rules, round.maxSpread);
+            const tblLabel = esc(getTableLabel(div, m.table, m));
             if (m.isBye) {
               return `<tr>
-                <td style="text-align:center;font-weight:700;">${m.table}${m.isGibson ? '<br/><small>GIBSON</small>' : ''}</td>
+                <td style="text-align:center;font-weight:700;">${tblLabel}${m.isGibson ? '<br/><small>GIBSON</small>' : ''}</td>
                 <td><strong>${m.drawA ? `[#${m.drawA}] ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</strong><br/><small>${esc(tA?.school || '')}</small></td>
                 <td colspan="5" style="text-align:center;font-weight:700;">${m.isGibson ? 'GIBSON BYE (การันตีเข้าชิง 100%)' : 'ชนะบาย (BYE)'} — ได้ +${div.rules.byePoints} คะแนนสะสม, +${div.rules.byeSpread} แต้มผลต่าง</td>
               </tr>`;
             }
             return `<tr>
-              <td style="text-align:center;font-weight:700;">${m.table}${m.isGibson ? '<br/><small>GIBSON</small>' : ''}</td>
+              <td style="text-align:center;font-weight:700;">${tblLabel}${m.isGibson ? '<br/><small>GIBSON</small>' : ''}</td>
               <td><strong>${m.drawA ? `[#${m.drawA}] ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</strong><br/><small>${esc(tA?.school || '')}</small></td>
               <td style="text-align:center;">${ev.completed ? ev.netA : ''}</td>
               <td></td>
@@ -3696,7 +3807,7 @@ function renderLiveViewer(isRealtime) {
               }
               return `
                 <div class="match-card ${ev.completed ? 'completed' : ''} ${m.isGibson ? 'gibson-card' : ''} ${hl ? 'my-team-highlight' : ''}">
-                  <div class="board-num"><small>โต๊ะ</small><span>${m.table}</span>${m.isGibson ? `<span class="badge badge-purple" style="margin-top:3px;font-size:10px;">GIBSON</span>` : ''}</div>
+                  <div class="board-num"><small>โต๊ะ</small><span>${esc(getTableLabel(div, m.table, m))}</span>${m.isGibson ? `<span class="badge badge-purple" style="margin-top:3px;font-size:10px;">GIBSON</span>` : ''}</div>
                   <div class="team-side right">
                     <div class="team-name">${latestRound.roundNumber === 1 && m.drawA ? `<span class="badge badge-blue">#${m.drawA}</span> ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</div>
                     <div class="team-sub">${esc(tA?.school || '')} (เริ่มก่อน)</div>

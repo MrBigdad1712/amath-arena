@@ -1,5 +1,5 @@
 // Excel / CSV Import & Export Helpers (UTF-8 BOM safe for Thai in Microsoft Excel)
-import { calculateStandings, evaluateMatch, evaluateFinals, createId } from './engine.js';
+import { calculateStandings, evaluateMatch, evaluateFinals, getTableLabel, createId } from './engine.js?v=20261202a';
 
 function escapeCsv(val) {
   const str = String(val ?? '');
@@ -220,14 +220,15 @@ export function exportRoundPairingsCsv(division, round) {
     const tA = teamMap.get(m.teamAId);
     const tB = teamMap.get(m.teamBId);
     const ev = evaluateMatch(m, division.rules, round.maxSpread);
+    const tbl = getTableLabel(division, m.table, m);
     if (m.isBye) {
       lines.push(
-        [m.table, tA?.name || '', tA?.school || '', '', `+${ev.cappedSpreadA}`, 'BYE', '-', '-', '', '', 'ชนะบาย (+2 คะแนน)'].map(escapeCsv).join(',')
+        [tbl, tA?.name || '', tA?.school || '', '', `+${ev.cappedSpreadA}`, 'BYE', '-', '-', '', '', 'ชนะบาย (+2 คะแนน)'].map(escapeCsv).join(',')
       );
     } else {
       lines.push(
         [
-          m.table,
+          tbl,
           tA?.name || '',
           tA?.school || '',
           ev.completed ? ev.netA : '',

@@ -15,6 +15,7 @@ export const DEFAULT_RULES = {
   avoidSameSchoolR1: true,
   gibsonizeR5: true, // Auto Gibsonize in the final qualifying round (Round 5)
   gibsonizeStyle: 'pair_non_contender', // 'pair_non_contender' (tsh standard) | 'gibson_bye'
+  tableLabels: [], // Optional custom board names per division, e.g. ['A1', 'A2', 'B5', ...]
   finalsGames: 2, // 1 (Rule 2.5) or 2 (Rule 7.1-7.5)
   finalsFormatConfirmed: false,
   finalsConfirmedBy: '',
@@ -32,6 +33,7 @@ export function createDivision({ id, name, level, description = '', rules = {} }
     roundMaxSpreads: Array.isArray(rules.roundMaxSpreads)
       ? [...rules.roundMaxSpreads]
       : [...DEFAULT_RULES.roundMaxSpreads],
+    tableLabels: Array.isArray(rules.tableLabels) ? [...rules.tableLabels] : [],
   };
   return {
     id: id || createId('div'),
@@ -87,6 +89,21 @@ export function getRoundMaxSpread(rules, roundNumber) {
     return Math.max(0, Number(arr[idx]));
   }
   return roundNumber >= 5 ? 200 : 250;
+}
+
+/**
+ * Resolve custom table/board label (e.g. 'A1', 'B5') with fallback to numeric table number.
+ */
+export function getTableLabel(divisionOrRules, tableNumber, match = null) {
+  const matchOverride = match && typeof match.tableLabel === 'string' ? match.tableLabel.trim() : '';
+  if (matchOverride) return matchOverride;
+  const rules = divisionOrRules && divisionOrRules.rules ? divisionOrRules.rules : divisionOrRules || {};
+  const idx = Number(tableNumber) - 1;
+  if (Array.isArray(rules.tableLabels) && idx >= 0 && idx < rules.tableLabels.length) {
+    const custom = String(rules.tableLabels[idx] ?? '').trim();
+    if (custom) return custom;
+  }
+  return String(tableNumber);
 }
 
 export function clampSpread(rawSpread, maxSpread) {

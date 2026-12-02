@@ -736,6 +736,19 @@ tr.row-tie-warn {
   border-radius: var(--radius-sm);
   padding: 8px 6px;
   font-weight: 700;
+  word-break: break-word;
+  text-align: center;
+}
+
+.board-num.editable {
+  cursor: pointer;
+  border: 1px dashed transparent;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.board-num.editable:hover {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
 }
 
 .board-num small {
@@ -1046,14 +1059,16 @@ tr.row-tie-warn {
   color: #0F172A;
   font-family: var(--font-mono);
   font-weight: 800;
-  font-size: 22px;
+  font-size: 20px;
   min-width: 64px;
   height: 54px;
+  padding: 0 10px;
   border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .proj-qr-panel {

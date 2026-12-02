@@ -8,6 +8,7 @@ import {
   generateRoundRobinSchedule,
   evaluateFinals,
   analyzeGibsonize,
+  getTableLabel,
   createId,
 } from './public/engine.js';
 import { generateQRMatrix } from './public/qr.js';
@@ -340,4 +341,18 @@ function makeDivAfter4Rounds(teamCount, scoresPerRound) {
   console.log('✓ Test 12 passed: ISO 18004 QR timing pattern, dark module, and format info copies verified');
 }
 
-console.log('\nAll 12 A-Math Arena tests passed 100%!');
+// Test 13: Custom Table Labels (A1, B5, fallback to numeric, match-level override)
+{
+  const st = createInitialState();
+  const div = st.divisions[0];
+  assert.equal(getTableLabel(div, 1), '1');
+  div.rules.tableLabels = ['A1', 'A2', '', 'B5'];
+  assert.equal(getTableLabel(div, 1), 'A1');
+  assert.equal(getTableLabel(div, 2), 'A2');
+  assert.equal(getTableLabel(div, 3), '3', 'Empty custom slot falls back to numeric table');
+  assert.equal(getTableLabel(div, 4), 'B5');
+  assert.equal(getTableLabel(div, 1, { tableLabel: 'VIP-1' }), 'VIP-1', 'Match override takes priority');
+  console.log('✓ Test 13 passed: Custom table labels (A1/B5, numeric fallback & override)');
+}
+
+console.log('\nAll 13 A-Math Arena tests passed 100%!');

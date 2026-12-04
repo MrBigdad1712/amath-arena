@@ -91,6 +91,12 @@ export function getRoundMaxSpread(rules, roundNumber) {
   return roundNumber >= 5 ? 200 : 250;
 }
 
+export function formatRoundSchedule(slot) {
+  const start = slot?.start;
+  if (typeof start !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(start)) return '';
+  return `เริ่มแข่ง ${start.replace(':', '.')} น.`;
+}
+
 /**
  * Resolve custom table/board label (e.g. 'A1', 'B5') with fallback to numeric table number.
  */

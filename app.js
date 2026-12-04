@@ -9,9 +9,10 @@ import {
   generateNextRound,
   generateRoundRobinSchedule,
   getRoundMaxSpread,
+  formatRoundSchedule,
   getTableLabel,
   analyzeGibsonize,
-} from './engine.js?v=20261202a';
+} from './engine.js?v=20261204b';
 import { renderQRSvg } from './qr.js?v=20261202a';
 import {
   parseTeamsText,
@@ -91,6 +92,32 @@ function fmtSigned(n) {
   return String(n);
 }
 
+function getScheduleRows(div) {
+  const qualifyingCount = Math.max(div.rounds.length, Number(div.rules.qualifyingRounds) || 5);
+  return [
+    ...Array.from({ length: qualifyingCount }, (_, i) => ({
+      key: `qualifying-${i + 1}`, label: `รอบคัดเลือก เกมที่ ${i + 1}`,
+    })),
+    ...Array.from({ length: Number(div.rules.finalsGames) === 1 ? 1 : 2 }, (_, i) => ({
+      key: `finals-${i + 1}`, label: `รอบชิง เกมที่ ${i + 1}`,
+    })),
+  ];
+}
+
+function roundScheduleText(div, key) {
+  return formatRoundSchedule(div.roundSchedule?.[key]);
+}
+
+function renderScheduleTable(div) {
+  const rows = getScheduleRows(div).map(({ key, label }) => {
+    const time = roundScheduleText(div, key);
+    return time ? `<tr><th scope="row">${esc(label)}</th><td class="mono">${esc(time)}</td></tr>` : '';
+  }).join('');
+  return rows
+    ? `<div class="table-wrap"><table aria-label="ตารางเวลาแข่งขัน"><tbody>${rows}</tbody></table></div>`
+    : '<p>ยังไม่ได้กำหนดเวลาแข่งขันค่ะ</p>';
+}
+
 function showToast(msg, type = 'info') {
   const box = document.getElementById('toast-container');
   const el = document.createElement('div');
@@ -120,6 +147,7 @@ function loadState() {
 }
 
 let autoPushTimeout = null;
+const pendingSyncDivisions = new Set();
 let pinPromptShown = false;
 let lastLocalEditAt = 0;
 let isCloudPushing = false;
@@ -137,8 +165,16 @@ function persistState(triggerSync = true, syncAllDivisions = false) {
   }
   updateSyncStatusLabel();
   if (triggerSync) {
+    if (syncAllDivisions) state.divisions.forEach((div) => pendingSyncDivisions.add(div));
+    else pendingSyncDivisions.add(getActiveDivision());
+    const scheduledConfig = syncCfg;
     clearTimeout(autoPushTimeout);
-    autoPushTimeout = setTimeout(async () => {
+    autoPushTimeout = setTimeout(async function pushPendingState() {
+      if (scheduledConfig !== syncCfg) return;
+      if (isCloudPushing) {
+        autoPushTimeout = setTimeout(pushPendingState, 350);
+        return;
+      }
       // 1. Supabase Cloud Auto-Save (per-division row so Primary & Secondary never overwrite each other!)
       if (isSupabaseConfigured(syncCfg)) {
         if (!adminPin) {
@@ -151,23 +187,24 @@ function persistState(triggerSync = true, syncAllDivisions = false) {
           }
         } else {
           isCloudPushing = true;
+          const divisionsToSync = state.divisions.filter((div) => pendingSyncDivisions.has(div));
+          pendingSyncDivisions.clear();
+          const tournamentName = state.tournamentName;
           try {
             updateSyncStatusLabel('กำลังบันทึกขึ้น Cloud...');
-            if (syncAllDivisions) {
-              for (let i = 0; i < state.divisions.length; i++) {
-                const ts = await upsertDivisionToSupabase(syncCfg, adminPin, state.divisions[i], i, state.tournamentName);
-                if (ts) cloudRowTimestamps[state.divisions[i].id] = ts;
-              }
-            } else {
-              const div = getActiveDivision();
-              const idx = Math.max(0, state.divisions.findIndex((d) => d.id === div.id));
-              const ts = await upsertDivisionToSupabase(syncCfg, adminPin, div, idx, state.tournamentName);
+            for (const div of divisionsToSync) {
+              const idx = state.divisions.indexOf(div);
+              if (scheduledConfig !== syncCfg || idx < 0) continue;
+              const ts = await upsertDivisionToSupabase(scheduledConfig, adminPin, div, idx, tournamentName);
+              if (scheduledConfig !== syncCfg) return;
               if (ts) cloudRowTimestamps[div.id] = ts;
             }
             supabaseOnline = true;
             hasUnsyncedLocalEdits = false;
             updateSyncStatusLabel('ซิงค์ขึ้น Cloud แล้ว ✓');
           } catch (err) {
+            if (scheduledConfig !== syncCfg) return;
+            divisionsToSync.forEach((div) => pendingSyncDivisions.add(div));
             if (err.message === 'INVALID_PIN') {
               adminPin = '';
               setSessionAdminPin('');
@@ -184,6 +221,7 @@ function persistState(triggerSync = true, syncAllDivisions = false) {
           }
         }
       }
+      if (!isSupabaseConfigured(syncCfg)) pendingSyncDivisions.clear();
       // 2. Local LAN Server fallback
       if (localServerOnline) {
         try {
@@ -879,6 +917,7 @@ function renderRound1DrawPreviewHtml(div, drawInfo) {
 function renderRoundsTab(panel, div, standings) {
   const teamMap = new Map(div.teams.map((t) => [t.id, t]));
   const currentRound = ensureSelectedRound(div);
+  const scheduleText = currentRound ? roundScheduleText(div, `qualifying-${currentRound.roundNumber}`) : '';
   const canGenerateNext = div.teams.length >= 2 && div.rounds.length < div.rules.qualifyingRounds;
 
   if (div.teams.length < 2) {
@@ -1143,6 +1182,7 @@ function renderRoundsTab(panel, div, standings) {
       <div class="round-meta-bar">
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
           <strong style="font-size:16px;">เกมที่ ${currentRound.roundNumber}</strong>
+          ${scheduleText ? `<span class="badge badge-blue">${esc(scheduleText)}</span>` : ''}
           <span class="badge badge-blue">${esc(modeLabel(currentRound.mode))}</span>
           ${currentRound.gibsonApplied ? `<span class="badge badge-purple">Gibsonize ทำงาน ✓</span>` : ''}
           <label class="max-spread-inline" title="กำหนดผลต่างคะแนนสูงสุดสำหรับเกมนี้">
@@ -1282,6 +1322,7 @@ function renderRoundsTab(panel, div, standings) {
   panel.innerHTML = `
     <div class="round-bar">
       ${roundPillsHtml}
+      <button class="btn btn-outline btn-sm" id="btn-round-schedule" type="button">ตั้งเวลาแข่งขัน</button>
       ${
         div.rounds.length > 0 && canGenerateNext && div.rules.pairingMode !== 'round_robin'
           ? `<button class="btn btn-primary btn-sm" id="btn-gen-next-round" type="button">+ ประกบคู่เกมที่ ${div.rounds.length + 1}</button>`
@@ -1290,6 +1331,8 @@ function renderRoundsTab(panel, div, standings) {
     </div>
     ${roundContentHtml}
   `;
+
+  panel.querySelector('#btn-round-schedule').onclick = () => openRoundScheduleModal(div);
 
   // Bind Round selector
   panel.querySelectorAll('[data-select-round]').forEach((btn) => {
@@ -1795,7 +1838,8 @@ function renderFinalsTab(panel, div, standings) {
     <div class="card">
       <div class="card-header">
         <h2 class="card-title">การแข่งขันรอบชิงชนะเลิศ (อันดับ 1 พบ อันดับ 2)</h2>
-        <div style="display:flex;align-items:center;gap:8px;">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+          <button class="btn btn-outline btn-sm" id="btn-finals-schedule" type="button">ตั้งเวลาแข่งขัน</button>
           <label style="font-size:13px;font-weight:600;color:var(--color-text-muted);">รูปแบบรอบชิง:</label>
           <select class="select input-sm" id="sel-finals-games" style="width:auto;">
             <option value="2" ${Number(div.rules.finalsGames) === 2 ? 'selected' : ''}>2 เกมรวมแต้ม + Tiebreak (ข้อ 7.1–7.5)</option>
@@ -1824,6 +1868,7 @@ function renderFinalsTab(panel, div, standings) {
               .slice(0, f.finalsGamesCount)
               .map((g, idx) => {
                 const gr = f.gameResults[idx];
+                const scheduleText = roundScheduleText(div, `finals-${idx + 1}`);
                 return `
                   <div class="match-card ${gr.completed ? 'completed' : ''}" data-fgame-card="${idx}">
                     <div class="board-num"><small>ชิง</small><span>G${idx + 1}</span></div>
@@ -1846,12 +1891,15 @@ function renderFinalsTab(panel, div, standings) {
                       <div class="team-name">${esc(tB?.name || '-')}</div>
                       <div class="team-sub">${esc(tB?.school || '')}</div>
                     </div>
-                    <div class="match-summary" data-fgame-summary="${idx}">
-                      ${
-                        gr.completed
-                          ? `<span class="badge badge-green">สุทธิ ${gr.netA} - ${gr.netB}</span>`
-                          : `<span class="badge badge-gray">รอคะแนน</span>`
-                      }
+                    <div class="match-summary">
+                      <span data-fgame-summary="${idx}">
+                        ${
+                          gr.completed
+                            ? `<span class="badge badge-green">สุทธิ ${gr.netA} - ${gr.netB}</span>`
+                            : `<span class="badge badge-gray">รอคะแนน</span>`
+                        }
+                      </span>
+                      ${scheduleText ? `<span>${esc(scheduleText)}</span>` : ''}
                     </div>
                   </div>`;
               })
@@ -1915,6 +1963,7 @@ function renderFinalsTab(panel, div, standings) {
     </div>
   `;
 
+  panel.querySelector('#btn-finals-schedule').onclick = () => openRoundScheduleModal(div);
   document.getElementById('sel-finals-games')?.addEventListener('change', (e) => {
     const nextVal = Number(e.target.value);
     if (hasFinalsScores(div)) {
@@ -2411,6 +2460,60 @@ function closeModal() {
     clockState.active = null;
     clockState.holdActive = false;
   }
+}
+
+function openRoundScheduleModal(div) {
+  const rows = getScheduleRows(div);
+  openModal(`
+    <form id="round-schedule-form">
+      <div class="modal-header">
+        <h3>ตั้งเวลาแข่งขัน — ${esc(div.name)}</h3>
+        <button class="btn btn-outline btn-sm" id="m-close" type="button">ปิด</button>
+      </div>
+      <div class="modal-body">
+        <div class="table-wrap">
+          <table aria-label="ตั้งเวลาแข่งขันรายเกม">
+            <thead><tr><th>รอบ</th><th>เวลาเริ่มแข่ง</th></tr></thead>
+            <tbody>
+              ${rows.map(({ key, label }) => {
+                const slot = div.roundSchedule?.[key];
+                return `<tr>
+                  <th scope="row">${esc(label)}</th>
+                  <td><input class="input" type="time" name="${key}-start" aria-label="เวลาเริ่ม ${esc(label)}" value="${esc(slot?.start)}" /></td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" type="submit">บันทึกเวลาแข่งขัน</button>
+      </div>
+    </form>
+  `);
+
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('round-schedule-form').onsubmit = (event) => {
+    event.preventDefault();
+    const currentDivision = getActiveDivision();
+    if (currentDivision !== div) {
+      showToast('ข้อมูลรุ่นแข่งขันอัปเดตแล้ว กรุณาเปิดตั้งเวลาอีกครั้งค่ะ', 'error');
+      closeModal();
+      return;
+    }
+    const fields = new FormData(event.currentTarget);
+    const schedule = { ...div.roundSchedule };
+    for (const { key } of rows) {
+      const start = fields.get(`${key}-start`);
+      if (start) schedule[key] = { start };
+      else delete schedule[key];
+    }
+    div.roundSchedule = schedule;
+    persistState();
+    closeModal();
+    renderAll();
+    showToast('บันทึกเวลาแข่งขันแล้วค่ะ', 'success');
+  };
 }
 
 function openAddDivisionModal() {
@@ -2939,13 +3042,14 @@ function renderProjector() {
   const div = getActiveDivision();
   const standings = calculateStandings(div);
   const currentRound = ensureSelectedRound(div);
+  const scheduleText = currentRound ? roundScheduleText(div, `qualifying-${currentRound.roundNumber}`) : '';
   const teamMap = new Map(div.teams.map((t) => [t.id, t]));
 
   document.getElementById('proj-title').textContent = `${state.tournamentName} — ${div.name}`;
   document.getElementById('proj-subtitle').textContent =
     projSlide === 'pairings'
       ? currentRound
-        ? `ใบประกบคู่ เกมที่ ${currentRound.roundNumber} (${modeLabel(currentRound.mode)}) • Max ผลต่าง ±${currentRound.maxSpread} แต้ม`
+        ? `ใบประกบคู่ เกมที่ ${currentRound.roundNumber} (${modeLabel(currentRound.mode)}) • Max ผลต่าง ±${currentRound.maxSpread} แต้ม${scheduleText ? ` • ${scheduleText}` : ''}`
         : 'ยังไม่เริ่มประกบคู่'
       : projSlide === 'finals'
       ? 'การแข่งขันรอบชิงชนะเลิศ & สรุปรางวัล'
@@ -3082,8 +3186,10 @@ function renderProjector() {
 function printRoundSheet(div, round) {
   const teamMap = new Map(div.teams.map((t) => [t.id, t]));
   const area = document.getElementById('print-area');
+  const scheduleText = roundScheduleText(div, `qualifying-${round.roundNumber}`);
   area.innerHTML = `
     <h1>${esc(state.tournamentName)} — ${esc(div.name)}</h1>
+    ${scheduleText ? `<div class="print-meta">${esc(scheduleText)}</div>` : ''}
     <div class="print-meta">
       ใบประกบคู่และบันทึกคะแนน <strong>เกมที่ ${round.roundNumber}</strong> (${esc(modeLabel(round.mode))}${round.gibsonApplied ? ' + Gibsonize' : ''}) • Max ผลต่างสูงสุด ±${round.maxSpread} แต้ม • เวลาฝ่ายละ ${div.rules.timeLimitMinutes} นาที (เกินเวลาหัก -${div.rules.overtimePenaltyPerMin}/นาที)
     </div>
@@ -3245,6 +3351,7 @@ function generateSaveSlotId(prefix = 'save') {
 
 async function switchTournamentSlot(slotId, fallbackName = null) {
   const cleanId = (slotId || 'default').trim();
+  pendingSyncDivisions.clear();
   syncCfg = { ...syncCfg, tournamentId: cleanId };
   saveSyncConfig(syncCfg);
 
@@ -3768,6 +3875,7 @@ function renderLiveViewer(isRealtime) {
   const div = getActiveDivision();
   const standings = calculateStandings(div);
   const latestRound = div.rounds[div.rounds.length - 1] || null;
+  const scheduleText = latestRound ? roundScheduleText(div, `qualifying-${latestRound.roundNumber}`) : '';
   const teamMap = new Map(div.teams.map((t) => [t.id, t]));
   const q = viewerSearch.trim().toLowerCase();
 
@@ -3787,7 +3895,7 @@ function renderLiveViewer(isRealtime) {
     } else {
       bodyHtml = `
         <div class="alert alert-info" style="margin-bottom:12px;">
-          <div><strong>ใบประกบคู่ เกมที่ ${latestRound.roundNumber}</strong> (${esc(modeLabel(latestRound.mode))}${latestRound.gibsonApplied ? ' + Gibsonize' : ''}) • Max ผลต่าง ±${latestRound.maxSpread}</div>
+          <div><strong>ใบประกบคู่ เกมที่ ${latestRound.roundNumber}</strong> (${esc(modeLabel(latestRound.mode))}${latestRound.gibsonApplied ? ' + Gibsonize' : ''}) • Max ผลต่าง ±${latestRound.maxSpread}${scheduleText ? ` • ${esc(scheduleText)}` : ''}</div>
         </div>
         <div class="match-list">
           ${latestRound.matches
@@ -3825,6 +3933,8 @@ function renderLiveViewer(isRealtime) {
             .join('')}
         </div>`;
     }
+  } else if (viewerTab === 'schedule') {
+    bodyHtml = `<div class="card"><div class="card-body">${renderScheduleTable(div)}</div></div>`;
   } else if (viewerTab === 'finals') {
     const f = evaluateFinals(div);
     const champ = teamMap.get(f.championId);
@@ -3939,6 +4049,7 @@ function renderLiveViewer(isRealtime) {
 
       <nav class="nav-tabs">
         <button class="nav-tab ${viewerTab === 'pairings' ? 'active' : ''}" data-live-tab="pairings" type="button">โต๊ะแข่งรอบล่าสุด</button>
+        <button class="nav-tab ${viewerTab === 'schedule' ? 'active' : ''}" data-live-tab="schedule" type="button">เวลาแข่งขัน</button>
         <button class="nav-tab ${viewerTab === 'standings' ? 'active' : ''}" data-live-tab="standings" type="button">ตารางอันดับ</button>
         <button class="nav-tab ${viewerTab === 'finals' ? 'active' : ''}" data-live-tab="finals" type="button">รอบชิง &amp; รางวัล</button>
       </nav>

@@ -12,14 +12,14 @@ import {
   formatRoundSchedule,
   getTableLabel,
   analyzeGibsonize,
-} from './engine.js?v=20261204b';
+} from './engine.js?v=20261221a';
 import { renderQRSvg } from './qr.js?v=20261202a';
 import {
   parseTeamsText,
   exportStandingsCsv,
   exportRoundPairingsCsv,
   exportSampleTemplateCsv,
-} from './excel.js?v=20261202a';
+} from './excel.js?v=20261221a';
 import {
   loadSyncConfig,
   saveSyncConfig,
@@ -914,6 +914,81 @@ function renderRound1DrawPreviewHtml(div, drawInfo) {
   return rows.join('');
 }
 
+const boardScoreFields = ['rawA', 'rawB', 'overA', 'overB'];
+let boardTeamSearch = '';
+
+function boardDraftKey(div, match) {
+  return JSON.stringify([STORAGE_KEY, 'board', div.id, match.id, match.teamAId, match.teamBId]);
+}
+
+function readBoardScore(div, board, published, match) {
+  if (!published) {
+    try {
+      const draft = JSON.parse(localStorage.getItem(boardDraftKey(div, board)));
+      if (draft) return draft;
+    } catch {
+      // The board stays usable if local draft storage is unavailable.
+    }
+  }
+  return Object.fromEntries(boardScoreFields.map((field) => [field, match[field]]));
+}
+
+function storeBoardDraft(div, match, score) {
+  try {
+    localStorage.setItem(boardDraftKey(div, match), JSON.stringify(score));
+    return true;
+  } catch {
+    showToast('บันทึกร่างคะแนนลงเครื่องไม่สำเร็จ', 'error');
+    return false;
+  }
+}
+
+function bindBoardScore(panel, div, button, match, published, board = match, onPublish) {
+  const card = button.closest('.match-card');
+  const selector = '[data-board-publication="' + CSS.escape(button.dataset.boardPublication) + '"]';
+  const inputs = [...card.querySelectorAll('[data-score]')];
+  const score = readBoardScore(div, board, published, match);
+  const validScore = () => inputs.every((input) =>
+    input.validity.valid && (input.value !== '' || !input.dataset.score.startsWith('raw'))
+  );
+  for (const input of inputs) {
+    const field = input.dataset.score;
+    input.value = score[field] ?? (field.startsWith('raw') ? '' : 0);
+    input.disabled = published;
+    input.addEventListener('input', () => {
+      score[field] = input.value === '' ? (field.startsWith('raw') ? null : 0) : input.valueAsNumber;
+      storeBoardDraft(div, board, score);
+      button.disabled = !validScore();
+    });
+  }
+  button.disabled = !published && !validScore();
+  button.addEventListener('click', () => {
+    if (published) {
+      if (!storeBoardDraft(div, board, score)) return;
+      Object.assign(match, { rawA: null, rawB: null, overA: 0, overB: 0 });
+    } else {
+      if (!validScore()) return;
+      onPublish?.();
+      Object.assign(match, score);
+      try {
+        localStorage.removeItem(boardDraftKey(div, board));
+      } catch {
+        // A stale local draft is ignored while the board is published.
+      }
+    }
+    persistState();
+    showToast(published ? 'ยกเลิกเผยแพร่กระดานนี้แล้ว แก้คะแนนได้เลย' : 'บันทึกผลกระดานนี้แล้ว', 'success');
+    renderAll();
+    if (published) panel.querySelector(selector)?.closest('.match-card').querySelector('[data-score]')?.focus();
+  });
+}
+
+function boardPublicationButton(id, published) {
+  return `<button class="btn btn-sm ${published ? 'btn-outline' : 'btn-primary'}" type="button" data-board-publication="${esc(id)}">
+    ${published ? 'ยกเลิกเผยแพร่เพื่อแก้' : 'บันทึกและเผยแพร่'}
+  </button>`;
+}
+
 function renderRoundsTab(panel, div, standings) {
   const teamMap = new Map(div.teams.map((t) => [t.id, t]));
   const currentRound = ensureSelectedRound(div);
@@ -1154,7 +1229,8 @@ function renderRoundsTab(panel, div, standings) {
                 เปิด Gibsonize เกม ${gibsonPreview.roundNumber}
               </label>
               <select class="select" id="sel-quick-gibson-style" style="width:auto;min-height:34px;font-size:12.5px;padding:4px 8px;" ${div.rules.gibsonizeR5 === false ? 'disabled' : ''}>
-                <option value="pair_non_contender" ${(div.rules.gibsonizeStyle || 'pair_non_contender') === 'pair_non_contender' ? 'selected' : ''}>จับคู่ทีมหมดลุ้นรางวัล (มาตรฐาน A-Math)</option>
+                <option value="advance" ${(div.rules.gibsonizeStyle || 'advance') === 'advance' ? 'selected' : ''}>เข้าชิงทันที ข้ามกระดานคัดเลือกสุดท้าย</option>
+                <option value="pair_non_contender" ${(div.rules.gibsonizeStyle || 'advance') === 'pair_non_contender' ? 'selected' : ''}>จับคู่ทีมหมดลุ้นรางวัล (มาตรฐาน A-Math)</option>
                 <option value="gibson_bye" ${div.rules.gibsonizeStyle === 'gibson_bye' ? 'selected' : ''}>พักรอชิงชนะเลิศ (Gibson BYE)</option>
               </select>
             </div>
@@ -1200,6 +1276,11 @@ function renderRoundsTab(panel, div, standings) {
         </div>
       </div>
 
+      <label class="board-search">
+        <span>ค้นหาเลขประจำทีม</span>
+        <input class="input" id="board-team-search" type="search" placeholder="พิมพ์เลขฉลากหรือรหัสทีม" value="${esc(boardTeamSearch)}" />
+      </label>
+      <p id="board-team-empty" hidden>ไม่พบทีมในรอบนี้</p>
       <div class="match-list">
         ${currentRound.matches
           .map((m) => {
@@ -1218,15 +1299,17 @@ function renderRoundsTab(panel, div, standings) {
                   <div class="board-num editable" data-edit-table="${m.table}" title="คลิกเพื่อตั้งชื่อโต๊ะนี้"><small>โต๊ะ</small><span>${tblLabel}</span></div>
                   <div class="team-side">
                     <div class="team-name">
-                      ${m.isGibson ? `<span class="badge badge-purple">GIBSON BYE</span>` : `<span class="badge badge-blue">BYE</span>`}
+                      ${m.isGibson ? `<span class="badge badge-purple">${m.advancesToFinals ? 'เข้าชิงทันที' : 'GIBSON BYE'}</span>` : `<span class="badge badge-blue">BYE</span>`}
                       ${m.drawA ? `<span class="badge badge-gray">ฉลาก #${m.drawA}</span>` : ''}
                       ${esc(tA.code)} ${esc(tA.name)}
                     </div>
-                    <div class="team-sub">${esc(tA.school || '-')} • ${m.isGibson ? esc(m.gibsonReason || 'การันตีเข้าชิงชนะเลิศ 100% — พักรอชิง') : 'ชนะบายอัตโนมัติ'}${byeApplied ? '' : ' • จะบวกคะแนนเมื่อกรอกผลรอบนี้ครบทุกโต๊ะ'}</div>
+                    <div class="team-sub">${esc(tA.school || '-')} • ${m.isGibson ? esc(m.gibsonReason || 'การันตีเข้าชิงชนะเลิศ 100% — พักรอชิง') : 'ชนะบายอัตโนมัติ'}${byeApplied || m.advancesToFinals ? '' : ' • จะบวกคะแนนเมื่อกรอกผลรอบนี้ครบทุกโต๊ะ'}</div>
                   </div>
                   <div class="match-summary">
                     ${
-                      byeApplied
+                      m.advancesToFinals
+                        ? `<span class="badge badge-purple">ข้ามเกมที่ ${currentRound.roundNumber}</span>`
+                        : byeApplied
                         ? `<span class="badge badge-green">+${ev.pointsA} คะแนนสะสม ✓</span>
                            <span class="mono spread-pos">+${ev.cappedSpreadA} แต้มผลต่าง</span>`
                         : `<span class="badge badge-gold">รอจบเกมนี้ (+${ev.pointsA} คะแนน)</span>
@@ -1243,7 +1326,7 @@ function renderRoundsTab(panel, div, standings) {
             );
 
             return `
-              <div class="match-card ${ev.completed ? 'completed' : ''} ${m.isGibson ? 'gibson-card' : ''}" data-match-id="${esc(m.id)}">
+              <div class="match-card ${ev.completed ? 'completed' : ''} ${m.isGibson ? 'gibson-card' : ''}" data-match-id="${esc(m.id)}" data-team-numbers="${esc([tA.code, tB.code, tA.drawNumber, tB.drawNumber, m.drawA, m.drawB].filter(Boolean).join(' '))}">
                 <div class="board-num editable" data-edit-table="${m.table}" title="คลิกเพื่อตั้งชื่อโต๊ะนี้">
                   <small>โต๊ะ</small>
                   <span>${tblLabel}</span>
@@ -1263,7 +1346,9 @@ function renderRoundsTab(panel, div, standings) {
 
                 <div class="score-center">
                   <div class="score-col">
-                    <input class="input input-score" type="number" inputmode="numeric" tabindex="${m.table * 10 + 1}" data-score="rawA" data-mid="${esc(m.id)}" placeholder="แต้ม A" value="${m.rawA ?? ''}" aria-label="คะแนนดิบ ${esc(tA.name)}" />
+                    <label class="board-team-id" for="score-${esc(m.id)}-a">${esc(tA.code)}${tA.drawNumber || m.drawA ? ' · #' + esc(tA.drawNumber || m.drawA) : ''}</label>
+
+                    <input class="input input-score" id="score-${esc(m.id)}-a" type="number" inputmode="numeric" tabindex="${m.table * 10 + 1}" data-score="rawA" placeholder="แต้ม A" aria-label="คะแนนดิบ ${esc(tA.code)} ${esc(tA.name)}" />
                     <label class="over-row" title="เกินเวลา 22 นาที (หักนาทีละ ${div.rules.overtimePenaltyPerMin} แต้ม)">
                       <span>เกิน(น.)</span>
                       <input class="input input-over" type="number" inputmode="numeric" tabindex="${m.table * 10 + 3}" min="0" data-score="overA" data-mid="${esc(m.id)}" value="${m.overA || 0}" />
@@ -1271,7 +1356,8 @@ function renderRoundsTab(panel, div, standings) {
                   </div>
                   <span class="vs-pill">VS</span>
                   <div class="score-col">
-                    <input class="input input-score" type="number" inputmode="numeric" tabindex="${m.table * 10 + 2}" data-score="rawB" data-mid="${esc(m.id)}" placeholder="แต้ม B" value="${m.rawB ?? ''}" aria-label="คะแนนดิบ ${esc(tB.name)}" />
+                    <label class="board-team-id" for="score-${esc(m.id)}-b">${esc(tB.code)}${tB.drawNumber || m.drawB ? ' · #' + esc(tB.drawNumber || m.drawB) : ''}</label>
+                    <input class="input input-score" id="score-${esc(m.id)}-b" type="number" inputmode="numeric" tabindex="${m.table * 10 + 2}" data-score="rawB" placeholder="แต้ม B" aria-label="คะแนนดิบ ${esc(tB.code)} ${esc(tB.name)}" />
                     <label class="over-row" title="เกินเวลา 22 นาที (หักนาทีละ ${div.rules.overtimePenaltyPerMin} แต้ม)">
                       <span>เกิน(น.)</span>
                       <input class="input input-over" type="number" inputmode="numeric" tabindex="${m.table * 10 + 4}" min="0" data-score="overB" data-mid="${esc(m.id)}" value="${m.overB || 0}" />
@@ -1289,8 +1375,9 @@ function renderRoundsTab(panel, div, standings) {
                   <div class="team-sub">เริ่มหลัง (2nd) • ${esc(tB.school || '')}</div>
                 </div>
 
-                <div class="match-summary" data-summary-mid="${esc(m.id)}">
-                  ${renderMatchSummaryHtml(ev, currentRound.maxSpread)}
+                <div class="match-summary">
+                  <div class="board-result">${renderMatchSummaryHtml(ev, currentRound.maxSpread)}</div>
+                  ${boardPublicationButton(m.id, ev.completed)}
                 </div>
               </div>`;
           })
@@ -1547,34 +1634,34 @@ function renderRoundsTab(panel, div, standings) {
     renderAll();
   });
 
-  // Live Score Inputs (update DOM smoothly without losing focus!)
-  panel.querySelectorAll('[data-score]').forEach((inp) => {
-    inp.addEventListener('input', () => {
-      if (!currentRound) return;
-      const mid = inp.dataset.mid;
-      const field = inp.dataset.score;
-      const match = currentRound.matches.find((m) => m.id === mid);
-      if (!match) return;
-
-      if (field === 'rawA' || field === 'rawB') {
-        match[field] = inp.value === '' ? null : Number(inp.value);
-      } else {
-        match[field] = inp.value === '' ? 0 : Math.max(0, Number(inp.value));
-      }
-
-      const ev = evaluateMatch(match, div.rules, currentRound.maxSpread);
-      const summaryEl = panel.querySelector(`[data-summary-mid="${mid}"]`);
-      const cardEl = panel.querySelector(`[data-match-id="${mid}"]`);
-      if (summaryEl) summaryEl.innerHTML = renderMatchSummaryHtml(ev, currentRound.maxSpread);
-      if (cardEl) cardEl.classList.toggle('completed', ev.completed);
-
-      persistState();
+  const searchInput = panel.querySelector('#board-team-search');
+  const searchableBoards = [...panel.querySelectorAll('[data-team-numbers]')];
+  const filterBoards = () => {
+    const query = boardTeamSearch.trim().toLowerCase().replace(/^#/, '');
+    searchableBoards.forEach((card) => {
+      const numbers = card.dataset.teamNumbers.toLowerCase().split(/\s+/);
+      card.hidden = Boolean(query) && !numbers.some((number) =>
+        /^\d+$/.test(query) ? Number(number.match(/\d+$/)?.[0]) === Number(query) : number.includes(query)
+      );
     });
-    inp.addEventListener('change', () => {
-      // Refresh KPI counts when finished typing
-      renderMain();
+    panel.querySelector('#board-team-empty').hidden = searchableBoards.some((card) => !card.hidden);
+  };
+  if (searchInput) {
+    searchInput.addEventListener('input', () => {
+      boardTeamSearch = searchInput.value;
+      filterBoards();
     });
-  });
+    searchInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') searchableBoards.find((card) => !card.hidden)
+        ?.querySelector('[data-score]:enabled, [data-board-publication]')?.focus();
+    });
+    filterBoards();
+  }
+
+  for (const button of panel.querySelectorAll('[data-board-publication]')) {
+    const match = currentRound.matches.find((m) => m.id === button.dataset.boardPublication);
+    bindBoardScore(panel, div, button, match, evaluateMatch(match, div.rules, currentRound.maxSpread).completed);
+  }
 
   document.getElementById('btn-edit-table-labels')?.addEventListener('click', () => openTableLabelsModal(div));
   panel.querySelectorAll('[data-edit-table]').forEach((el) => {
@@ -1621,6 +1708,7 @@ function renderMatchSummaryHtml(ev, maxSpread) {
    TAB 3: STANDINGS
    ============================================================ */
 function renderStandingsTab(panel, div, standings) {
+  const showSchools = Boolean(evaluateFinals(div).championId);
   const hasCriticalTie = standings.some((s) => s.isCriticalTie);
   const qualRounds = Number(div.rules.qualifyingRounds || 5);
   const gibsonCheck =
@@ -1635,7 +1723,7 @@ function renderStandingsTab(panel, div, standings) {
     const q = standingsSearch.trim().toLowerCase();
     return (
       s.name.toLowerCase().includes(q) ||
-      s.school.toLowerCase().includes(q) ||
+      (showSchools && s.school.toLowerCase().includes(q)) ||
       s.code.toLowerCase().includes(q) ||
       (s.members || []).some((m) => m.toLowerCase().includes(q))
     );
@@ -1654,7 +1742,7 @@ function renderStandingsTab(panel, div, standings) {
       <div class="card-header">
         <h2 class="card-title">ตารางอันดับคะแนนสะสม — ${esc(div.name)}</h2>
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-          <input class="input input-sm" id="in-standings-search" style="width:210px;" placeholder="ค้นหาทีม / โรงเรียน..." value="${esc(standingsSearch)}" />
+          <input class="input input-sm" id="in-standings-search" style="width:210px;" placeholder="${showSchools ? 'ค้นหาทีม / โรงเรียน...' : 'ค้นหาทีม...'}" value="${esc(standingsSearch)}" />
           <button class="btn btn-outline btn-sm" id="btn-print-standings" type="button">พิมพ์ตารางอันดับ (A4)</button>
           <button class="btn btn-primary btn-sm" id="btn-export-standings" type="button">ส่งออก Excel (CSV)</button>
         </div>
@@ -1706,7 +1794,7 @@ function renderStandingsTab(panel, div, standings) {
                               ${s.isCriticalTie ? `<span class="badge badge-red">คะแนนเท่ากัน</span>` : ''}
                             </div>
                             <div style="font-size:12px;color:var(--color-text-muted);">
-                              ${esc(s.school || '-')}${s.members?.length ? ` • ${esc(s.members.join(', '))}` : ''}
+                              ${esc(showSchools ? s.school || '-' : '')}${s.members?.length ? ` • ${esc(s.members.join(', '))}` : ''}
                             </div>
                           </td>
                           <td class="text-center mono">${s.played}</td>
@@ -1760,6 +1848,7 @@ function hasFinalsScores(div) {
 }
 
 function clearFinalsScores(div) {
+  div.finals.scoreDraftId = createId('finals');
   div.finals.games = [
     { gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 },
     { gameNumber: 2, rawA: null, rawB: null, overA: 0, overB: 0 },
@@ -1787,7 +1876,7 @@ function renderFinalsPodiumInner(f, teamMap) {
     <div class="podium-card podium-3">
       <div class="podium-medal" style="color:#92400E;">🥉 รองชนะเลิศอันดับ 2 (อันดับ 3 รอบคัดเลือก)</div>
       <div class="podium-team">${third ? `${esc(third.code)} ${esc(third.name)}` : 'รอผลรอบคัดเลือก'}</div>
-      <div class="podium-school">${third ? esc(third.school || '-') : '-'}</div>
+      <div class="podium-school">${f.championId && third ? esc(third.school || '-') : ''}</div>
     </div>`;
 }
 
@@ -1812,7 +1901,7 @@ function renderFinalsTotalBarInner(f, tA, tB) {
 
 function renderFinalsTab(panel, div, standings) {
   if (!Array.isArray(div.finals.tiebreakGames) || div.finals.tiebreakGames.length === 0) {
-    div.finals.tiebreakGames = [{ gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 }];
+    div.finals.tiebreakGames = [div.finals.tiebreakGame || { gameNumber: 1, rawA: null, rawB: null, overA: 0, overB: 0 }];
   }
   const f = evaluateFinals(div);
   const teamMap = new Map(div.teams.map((t) => [t.id, t]));
@@ -1870,7 +1959,7 @@ function renderFinalsTab(panel, div, standings) {
                 const gr = f.gameResults[idx];
                 const scheduleText = roundScheduleText(div, `finals-${idx + 1}`);
                 return `
-                  <div class="match-card ${gr.completed ? 'completed' : ''}" data-fgame-card="${idx}">
+                  <div class="match-card ${gr.completed ? 'completed' : ''}">
                     <div class="board-num"><small>ชิง</small><span>G${idx + 1}</span></div>
                     <div class="team-side right">
                       <div class="team-name">${esc(tA?.name || '-')}</div>
@@ -1878,13 +1967,15 @@ function renderFinalsTab(panel, div, standings) {
                     </div>
                     <div class="score-center">
                       <div class="score-col">
-                        <input class="input input-score" type="number" inputmode="numeric" tabindex="${100 + idx * 10 + 1}" data-fgame="${idx}" data-ffield="rawA" placeholder="แต้ม A" value="${g.rawA ?? ''}" />
-                        <label class="over-row"><span>เกิน(น.)</span><input class="input input-over" type="number" inputmode="numeric" tabindex="${100 + idx * 10 + 3}" min="0" data-fgame="${idx}" data-ffield="overA" value="${g.overA || 0}" /></label>
+                        <div class="board-team-id">${esc(tA?.code || '')}</div>
+                        <input class="input input-score" type="number" inputmode="numeric" tabindex="${100 + idx * 10 + 1}" data-score="rawA" placeholder="แต้ม A" value="${g.rawA ?? ''}" />
+                        <label class="over-row"><span>เกิน(น.)</span><input class="input input-over" type="number" inputmode="numeric" tabindex="${100 + idx * 10 + 3}" min="0" data-score="overA" value="${g.overA || 0}" /></label>
                       </div>
                       <span class="vs-pill">VS</span>
                       <div class="score-col">
-                        <input class="input input-score" type="number" inputmode="numeric" tabindex="${100 + idx * 10 + 2}" data-fgame="${idx}" data-ffield="rawB" placeholder="แต้ม B" value="${g.rawB ?? ''}" />
-                        <label class="over-row"><span>เกิน(น.)</span><input class="input input-over" type="number" inputmode="numeric" tabindex="${100 + idx * 10 + 4}" min="0" data-fgame="${idx}" data-ffield="overB" value="${g.overB || 0}" /></label>
+                        <div class="board-team-id">${esc(tB?.code || '')}</div>
+                        <input class="input input-score" type="number" inputmode="numeric" tabindex="${100 + idx * 10 + 2}" data-score="rawB" placeholder="แต้ม B" value="${g.rawB ?? ''}" />
+                        <label class="over-row"><span>เกิน(น.)</span><input class="input input-over" type="number" inputmode="numeric" tabindex="${100 + idx * 10 + 4}" min="0" data-score="overB" value="${g.overB || 0}" /></label>
                       </div>
                     </div>
                     <div class="team-side">
@@ -1892,13 +1983,14 @@ function renderFinalsTab(panel, div, standings) {
                       <div class="team-sub">${esc(tB?.school || '')}</div>
                     </div>
                     <div class="match-summary">
-                      <span data-fgame-summary="${idx}">
+                      <span>
                         ${
                           gr.completed
                             ? `<span class="badge badge-green">สุทธิ ${gr.netA} - ${gr.netB}</span>`
                             : `<span class="badge badge-gray">รอคะแนน</span>`
                         }
                       </span>
+                      ${boardPublicationButton('main:' + idx, gr.completed)}
                       ${scheduleText ? `<span>${esc(scheduleText)}</span>` : ''}
                     </div>
                   </div>`;
@@ -1918,22 +2010,24 @@ function renderFinalsTab(panel, div, standings) {
                 .map((tb, tbIdx) => {
                   const tbr = f.tbResults[tbIdx] || { completed: false };
                   return `
-                  <div class="match-card ${tbr.completed ? 'completed' : ''}" data-ftb-card="${tbIdx}" style="border-color:var(--color-accent);background:#FFFBEB;">
+                  <div class="match-card ${tbr.completed ? 'completed' : ''}" style="border-color:var(--color-accent);background:#FFFBEB;">
                     <div class="board-num" style="background:#FEF3C7;"><small>ตัดสิน</small><span>TB${tbIdx + 1}</span></div>
                     <div class="team-side right"><div class="team-name">${esc(tA?.name || '-')}</div></div>
                     <div class="score-center">
                       <div class="score-col">
-                        <input class="input input-score" type="number" inputmode="numeric" data-ftb-idx="${tbIdx}" data-ftb="rawA" placeholder="แต้ม A" value="${tb.rawA ?? ''}" />
-                        <label class="over-row"><span>เกิน(น.)</span><input class="input input-over" type="number" inputmode="numeric" min="0" data-ftb-idx="${tbIdx}" data-ftb="overA" value="${tb.overA || 0}" /></label>
+                        <div class="board-team-id">${esc(tA?.code || '')}</div>
+                        <input class="input input-score" type="number" inputmode="numeric" data-score="rawA" placeholder="แต้ม A" value="${tb.rawA ?? ''}" />
+                        <label class="over-row"><span>เกิน(น.)</span><input class="input input-over" type="number" inputmode="numeric" min="0" data-score="overA" value="${tb.overA || 0}" /></label>
                       </div>
                       <span class="vs-pill">VS</span>
                       <div class="score-col">
-                        <input class="input input-score" type="number" inputmode="numeric" data-ftb-idx="${tbIdx}" data-ftb="rawB" placeholder="แต้ม B" value="${tb.rawB ?? ''}" />
-                        <label class="over-row"><span>เกิน(น.)</span><input class="input input-over" type="number" inputmode="numeric" min="0" data-ftb-idx="${tbIdx}" data-ftb="overB" value="${tb.overB || 0}" /></label>
+                        <div class="board-team-id">${esc(tB?.code || '')}</div>
+                        <input class="input input-score" type="number" inputmode="numeric" data-score="rawB" placeholder="แต้ม B" value="${tb.rawB ?? ''}" />
+                        <label class="over-row"><span>เกิน(น.)</span><input class="input input-over" type="number" inputmode="numeric" min="0" data-score="overB" value="${tb.overB || 0}" /></label>
                       </div>
                     </div>
                     <div class="team-side"><div class="team-name">${esc(tB?.name || '-')}</div></div>
-                    <div class="match-summary" data-ftb-summary="${tbIdx}">
+                    <div class="match-summary">
                       ${
                         tbr.completed
                           ? tbr.netA === tbr.netB
@@ -1941,6 +2035,7 @@ function renderFinalsTab(panel, div, standings) {
                             : `<span class="badge badge-green">ตัดสิน ${tbr.netA} - ${tbr.netB}</span>`
                           : `<span class="badge badge-gold">กระดานตัดสิน ${tbIdx + 1}</span>`
                       }
+                      ${boardPublicationButton('tiebreak:' + tbIdx, tbr.completed)}
                     </div>
                   </div>`;
                 })
@@ -2003,73 +2098,22 @@ function renderFinalsTab(panel, div, standings) {
   document.getElementById('sel-final-a')?.addEventListener('change', (e) => handleTeamChange('A', e.target));
   document.getElementById('sel-final-b')?.addEventListener('change', (e) => handleTeamChange('B', e.target));
 
-  let prevNeedsTiebreak = f.needsTiebreak;
-  let prevTbStillTied = f.tbStillTied;
-
-  const updateFinalsLiveInPlace = () => {
-    const nf = evaluateFinals(div);
-    const pod = document.getElementById('finals-podium');
-    if (pod) pod.innerHTML = renderFinalsPodiumInner(nf, teamMap);
-    const bar = document.getElementById('finals-total-bar');
-    if (bar) bar.innerHTML = renderFinalsTotalBarInner(nf, tA, tB);
-
-    nf.gameResults.forEach((gr, idx) => {
-      const card = panel.querySelector(`[data-fgame-card="${idx}"]`);
-      const sum = panel.querySelector(`[data-fgame-summary="${idx}"]`);
-      if (card) card.classList.toggle('completed', gr.completed);
-      if (sum) {
-        sum.innerHTML = gr.completed
-          ? `<span class="badge badge-green">สุทธิ ${gr.netA} - ${gr.netB}</span>`
-          : `<span class="badge badge-gray">รอคะแนน</span>`;
-      }
+  for (const button of panel.querySelectorAll('[data-board-publication]')) {
+    const id = button.dataset.boardPublication;
+    const [kind, index] = id.split(':');
+    const isTiebreak = kind === 'tiebreak';
+    const games = isTiebreak ? div.finals.tiebreakGames : div.finals.games;
+    const results = isTiebreak ? f.tbResults : f.gameResults;
+    const board = {
+      id: [div.finals.scoreDraftId || 'finals', id, f.finalsGamesCount].join(':'),
+      teamAId: f.teamAId,
+      teamBId: f.teamBId,
+    };
+    bindBoardScore(panel, div, button, games[index], Boolean(results[index]?.completed), board, () => {
+      div.finals.teamAId = f.teamAId;
+      div.finals.teamBId = f.teamBId;
     });
-
-    nf.tbResults.forEach((tbr, tbIdx) => {
-      const card = panel.querySelector(`[data-ftb-card="${tbIdx}"]`);
-      const sum = panel.querySelector(`[data-ftb-summary="${tbIdx}"]`);
-      if (card) card.classList.toggle('completed', tbr.completed);
-      if (sum) {
-        sum.innerHTML = tbr.completed
-          ? tbr.netA === tbr.netB
-            ? `<span class="badge badge-red">เสมอ ${tbr.netA} - ${tbr.netB}</span>`
-            : `<span class="badge badge-green">ตัดสิน ${tbr.netA} - ${tbr.netB}</span>`
-          : `<span class="badge badge-gold">กระดานตัดสิน ${tbIdx + 1}</span>`;
-      }
-    });
-
-    persistState();
-
-    // Only re-render full tab if tiebreak section visibility toggled
-    if (nf.needsTiebreak !== prevNeedsTiebreak || nf.tbStillTied !== prevTbStillTied) {
-      prevNeedsTiebreak = nf.needsTiebreak;
-      prevTbStillTied = nf.tbStillTied;
-      renderMain();
-    }
-  };
-
-  panel.querySelectorAll('[data-fgame]').forEach((inp) => {
-    inp.addEventListener('input', () => {
-      const idx = Number(inp.dataset.fgame);
-      const field = inp.dataset.ffield;
-      if (!div.finals.games[idx]) div.finals.games[idx] = { gameNumber: idx + 1, rawA: null, rawB: null, overA: 0, overB: 0 };
-      div.finals.games[idx][field] =
-        field.startsWith('raw') ? (inp.value === '' ? null : Number(inp.value)) : Math.max(0, Number(inp.value || 0));
-      updateFinalsLiveInPlace();
-    });
-  });
-
-  panel.querySelectorAll('[data-ftb]').forEach((inp) => {
-    inp.addEventListener('input', () => {
-      const tbIdx = Number(inp.dataset.ftbIdx || 0);
-      const field = inp.dataset.ftb;
-      if (!div.finals.tiebreakGames[tbIdx]) {
-        div.finals.tiebreakGames[tbIdx] = { gameNumber: tbIdx + 1, rawA: null, rawB: null, overA: 0, overB: 0 };
-      }
-      div.finals.tiebreakGames[tbIdx][field] =
-        field.startsWith('raw') ? (inp.value === '' ? null : Number(inp.value)) : Math.max(0, Number(inp.value || 0));
-      updateFinalsLiveInPlace();
-    });
-  });
+  }
 
   document.getElementById('btn-add-tb-game')?.addEventListener('click', () => {
     div.finals.tiebreakGames.push({
@@ -2174,7 +2218,8 @@ function renderSettingsTab(panel, div) {
           <div class="field">
             <label>วิธีจัดคู่ทีมที่ได้ Gibsonize</label>
             <select class="select" id="set-gibson-style">
-              <option value="pair_non_contender" ${(div.rules.gibsonizeStyle || 'pair_non_contender') === 'pair_non_contender' ? 'selected' : ''}>จับคู่ทีมหมดลุ้นรางวัล (มาตรฐานสากล A-Math)</option>
+              <option value="advance" ${(div.rules.gibsonizeStyle || 'advance') === 'advance' ? 'selected' : ''}>เข้าชิงทันที ข้ามกระดานคัดเลือกสุดท้าย</option>
+                <option value="pair_non_contender" ${(div.rules.gibsonizeStyle || 'advance') === 'pair_non_contender' ? 'selected' : ''}>จับคู่ทีมหมดลุ้นรางวัล (มาตรฐานสากล A-Math)</option>
               <option value="gibson_bye" ${div.rules.gibsonizeStyle === 'gibson_bye' ? 'selected' : ''}>พักรอชิงชนะเลิศ (Gibson BYE +2/+100)</option>
             </select>
           </div>
@@ -2286,7 +2331,7 @@ function renderSettingsTab(panel, div) {
     div.rules.overtimePenaltyPerMin = Math.max(0, Number(document.getElementById('set-overtime-pen').value ?? 10));
     div.rules.avoidSameSchoolR1 = document.getElementById('set-avoid-school').value === '1';
     div.rules.gibsonizeR5 = document.getElementById('set-gibson-r5').value === '1';
-    div.rules.gibsonizeStyle = document.getElementById('set-gibson-style').value || 'pair_non_contender';
+    div.rules.gibsonizeStyle = document.getElementById('set-gibson-style').value || 'advance';
 
     const newSpreads = [];
     panel.querySelectorAll('[data-max-round]').forEach((inp) => {
@@ -2678,6 +2723,11 @@ function openSwapModal(div, round) {
     const idA = document.getElementById('sw-a').value;
     const idB = document.getElementById('sw-b').value;
     if (idA === idB) return showToast('กรุณาเลือกทีมที่ต่างกันค่ะ', 'error');
+    const affected = round.matches.filter((m) => [m.teamAId, m.teamBId].some((id) => id === idA || id === idB));
+    if (affected.some((m) => m.advancesToFinals || (!m.isBye && evaluateMatch(m, div.rules, round.maxSpread).completed))) {
+      showToast('สลับทีมที่เข้าชิงแล้วหรือมีผลเผยแพร่อยู่ไม่ได้ กรุณายกเลิกเผยแพร่ผลก่อนสลับโต๊ะ', 'error');
+      return;
+    }
     for (const m of round.matches) {
       if (m.teamAId === idA) m.teamAId = '__TMP__';
       else if (m.teamAId === idB) m.teamAId = idA;
@@ -3040,6 +3090,7 @@ function setupProjAutoRotate() {
 
 function renderProjector() {
   const div = getActiveDivision();
+  const showSchools = Boolean(evaluateFinals(div).championId);
   const standings = calculateStandings(div);
   const currentRound = ensureSelectedRound(div);
   const scheduleText = currentRound ? roundScheduleText(div, `qualifying-${currentRound.roundNumber}`) : '';
@@ -3070,7 +3121,7 @@ function renderProjector() {
                   <div class="proj-board-badge" style="background:#3B82F6;color:#FFF;">BYE</div>
                   <div>
                     <div style="font-size:20px;font-weight:800;">${esc(tA?.code)} ${esc(tA?.name)}</div>
-                    <div style="font-size:14px;color:#93C5FD;">${esc(tA?.school || '')} • ชนะบาย (+${ev.pointsA} คะแนน, +${ev.cappedSpreadA} แต้ม)</div>
+                    <div style="font-size:14px;color:#93C5FD;">${esc(tA?.school || '')} • ${m.advancesToFinals ? 'เข้าชิงทันที' : `ชนะบาย (+${ev.pointsA} คะแนน, +${ev.cappedSpreadA} แต้ม)`}</div>
                   </div>
                 </div>`;
             }
@@ -3115,7 +3166,7 @@ function renderProjector() {
         <div style="background:#1E293B;border:2px solid #D97706;border-radius:14px;padding:22px;text-align:center;">
           <div style="color:#FDBA74;font-weight:800;font-size:15px;">🥉 รองชนะเลิศอันดับ 2</div>
           <div style="font-size:24px;font-weight:800;margin:8px 0;">${esc(third?.name || 'รอผลคัดเลือก')}</div>
-          <div style="color:#94A3B8;">${esc(third?.school || '')}</div>
+          <div style="color:#94A3B8;">${esc(showSchools ? third?.school || '' : '')}</div>
         </div>
       </div>
       <div style="background:#1E293B;border-radius:14px;padding:24px;text-align:center;">
@@ -3146,7 +3197,7 @@ function renderProjector() {
               <td class="text-center mono" style="font-weight:800;color:${s.rank === 1 ? '#FBBF24' : s.rank === 2 ? '#CBD5E1' : '#FFF'};">#${s.rank}</td>
               <td>
                 <strong>${esc(s.code)} ${esc(s.name)}</strong>
-                <span style="color:#94A3B8;font-size:15px;margin-left:8px;">${esc(s.school || '')}</span>
+                <span style="color:#94A3B8;font-size:15px;margin-left:8px;">${esc(showSchools ? s.school || '' : '')}</span>
               </td>
               <td class="text-center mono">${s.wins}-${s.draws}-${s.losses}</td>
               <td class="text-right mono" style="font-weight:800;color:#60A5FA;font-size:22px;">${s.matchPoints}</td>
@@ -3216,7 +3267,7 @@ function printRoundSheet(div, round) {
               return `<tr>
                 <td style="text-align:center;font-weight:700;">${tblLabel}${m.isGibson ? '<br/><small>GIBSON</small>' : ''}</td>
                 <td><strong>${m.drawA ? `[#${m.drawA}] ` : ''}${esc(tA?.code)} ${esc(tA?.name)}</strong><br/><small>${esc(tA?.school || '')}</small></td>
-                <td colspan="5" style="text-align:center;font-weight:700;">${m.isGibson ? 'GIBSON BYE (การันตีเข้าชิง 100%)' : 'ชนะบาย (BYE)'} — ได้ +${div.rules.byePoints} คะแนนสะสม, +${div.rules.byeSpread} แต้มผลต่าง</td>
+                <td colspan="5" style="text-align:center;font-weight:700;">${m.advancesToFinals ? 'เข้าชิงทันที' : `(${m.isGibson ? 'GIBSON BYE' : 'ชนะบาย'}) +${div.rules.byePoints} คะแนนสะสม, +${div.rules.byeSpread} แต้มผลต่าง`}</td>
               </tr>`;
             }
             return `<tr>
@@ -3237,6 +3288,7 @@ function printRoundSheet(div, round) {
 }
 
 function printStandingsSheet(div, standings) {
+  const showSchools = Boolean(evaluateFinals(div).championId);
   const area = document.getElementById('print-area');
   const formatText =
     Number(div.rules.finalsGames) === 1
@@ -3253,7 +3305,7 @@ function printStandingsSheet(div, standings) {
           <th style="width:52px;text-align:center;">อันดับ</th>
           <th style="width:60px;">รหัส</th>
           <th>ชื่อทีม</th>
-          <th>โรงเรียน / สังกัด</th>
+          ${showSchools ? '<th>โรงเรียน / สังกัด</th>' : ''}
           <th style="text-align:center;">ช-ส-พ</th>
           <th style="text-align:right;">คะแนนสะสม</th>
           <th style="text-align:right;">ผลต่างสะสม (Max)</th>
@@ -3267,7 +3319,7 @@ function printStandingsSheet(div, standings) {
             <td style="text-align:center;font-weight:700;">${s.rank}</td>
             <td>${esc(s.code)}</td>
             <td><strong>${esc(s.name)}</strong></td>
-            <td>${esc(s.school || '-')}</td>
+            ${showSchools ? `<td>${esc(s.school || '-')}</td>` : ''}
             <td style="text-align:center;">${s.wins}-${s.draws}-${s.losses}</td>
             <td style="text-align:right;font-weight:700;">${s.matchPoints}</td>
             <td style="text-align:right;font-weight:700;">${fmtSigned(s.cappedSpread)}</td>
@@ -3873,6 +3925,7 @@ function openChangePinModal() {
 
 function renderLiveViewer(isRealtime) {
   const div = getActiveDivision();
+  const showSchools = Boolean(evaluateFinals(div).championId);
   const standings = calculateStandings(div);
   const latestRound = div.rounds[div.rounds.length - 1] || null;
   const scheduleText = latestRound ? roundScheduleText(div, `qualifying-${latestRound.roundNumber}`) : '';
@@ -3883,7 +3936,7 @@ function renderLiveViewer(isRealtime) {
     if (!q || !team) return false;
     return (
       team.name.toLowerCase().includes(q) ||
-      (team.school || '').toLowerCase().includes(q) ||
+      ((viewerTab === 'pairings' || showSchools) && (team.school || '').toLowerCase().includes(q)) ||
       (team.code || '').toLowerCase().includes(q)
     );
   };
@@ -3949,14 +4002,14 @@ function renderLiveViewer(isRealtime) {
             <div class="board-num"><small>ชิง</small><span>G${gr.gameNumber}</span></div>
             <div class="team-side right">
               <div class="team-name">${esc(tA?.code || '')} ${esc(tA?.name || '-')}</div>
-              <div class="team-sub">${esc(tA?.school || '')}</div>
+              <div class="team-sub">${esc(showSchools ? tA?.school || '' : '')}</div>
             </div>
             <div class="mono" style="font-size:20px;font-weight:800;color:var(--color-primary);">
               ${gr.completed ? `${gr.netA} : ${gr.netB}` : 'VS'}
             </div>
             <div class="team-side">
               <div class="team-name">${esc(tB?.code || '')} ${esc(tB?.name || '-')}</div>
-              <div class="team-sub">${esc(tB?.school || '')}</div>
+              <div class="team-sub">${esc(showSchools ? tB?.school || '' : '')}</div>
             </div>
             <div class="match-summary">
               <span class="badge ${gr.completed ? 'badge-green' : 'badge-gray'}">${gr.completed ? 'จบเกม' : 'รอคะแนน'}</span>
@@ -3968,7 +4021,7 @@ function renderLiveViewer(isRealtime) {
       <div class="podium-grid">
         <div class="podium-card podium-1"><div class="podium-medal">🏆 ชนะเลิศ</div><div class="podium-team">${esc(champ ? `${champ.code} ${champ.name}` : 'รอผลรอบชิง')}</div><div class="podium-school">${esc(champ?.school || '')}</div></div>
         <div class="podium-card podium-2"><div class="podium-medal">🥈 รองชนะเลิศอันดับ 1</div><div class="podium-team">${esc(runner ? `${runner.code} ${runner.name}` : 'รอผลรอบชิง')}</div><div class="podium-school">${esc(runner?.school || '')}</div></div>
-        <div class="podium-card podium-3"><div class="podium-medal">🥉 รองชนะเลิศอันดับ 2</div><div class="podium-team">${esc(third ? `${third.code} ${third.name}` : 'รอผลคัดเลือก')}</div><div class="podium-school">${esc(third?.school || '')}</div></div>
+        <div class="podium-card podium-3"><div class="podium-medal">🥉 รองชนะเลิศอันดับ 2</div><div class="podium-team">${esc(third ? `${third.code} ${third.name}` : 'รอผลคัดเลือก')}</div><div class="podium-school">${esc(showSchools ? third?.school || '' : '')}</div></div>
       </div>
       ${
         tA && tB
@@ -3991,7 +4044,7 @@ function renderLiveViewer(isRealtime) {
             <thead>
               <tr>
                 <th class="text-center">#</th>
-                <th>ทีม / โรงเรียน</th>
+                <th>ทีม${showSchools ? ' / โรงเรียน' : ''}</th>
                 <th class="text-center">ช-ส-พ</th>
                 <th class="text-right">คะแนน</th>
                 <th class="text-right">ผลต่าง</th>
@@ -4004,7 +4057,7 @@ function renderLiveViewer(isRealtime) {
                   return `
                     <tr class="${s.displayOrder <= 2 && s.played > 0 ? 'row-top2' : ''} ${hl ? 'my-team-highlight' : ''}">
                       <td class="text-center"><span class="rank-circle ${s.rank <= 3 ? `rank-${s.rank}` : ''}">${s.rank}</span></td>
-                      <td><strong>${esc(s.code)} ${esc(s.name)}</strong><div style="font-size:12px;color:var(--color-text-muted);">${esc(s.school || '')}</div></td>
+                      <td><strong>${esc(s.code)} ${esc(s.name)}</strong><div style="font-size:12px;color:var(--color-text-muted);">${esc(showSchools ? s.school || '' : '')}</div></td>
                       <td class="text-center mono">${s.wins}-${s.draws}-${s.losses}</td>
                       <td class="text-right mono" style="font-weight:800;color:var(--color-primary);">${s.matchPoints}</td>
                       <td class="text-right mono ${s.cappedSpread >= 0 ? 'spread-pos' : 'spread-neg'}">${fmtSigned(s.cappedSpread)}</td>

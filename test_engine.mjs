@@ -233,6 +233,29 @@ function makeDivAfter4Rounds(teamCount, scoresPerRound) {
   assert.equal(stand4[2].matchPoints, 6);
   assert.equal(stand4[2].cappedSpread, 150);
 
+  for (const mode of ['koth', 'swiss']) {
+    const advanced = structuredClone(div);
+    const lastRound = generateNextRound(advanced, mode);
+    const entry = lastRound.matches.find((m) => m.advancesToFinals);
+    assert.equal(entry?.teamAId, div.teams[0].id);
+    assert.equal(entry.teamBId, null);
+    assert.equal(lastRound.matches.filter((m) => m.teamAId === entry.teamAId || m.teamBId === entry.teamAId).length, 1);
+    for (const match of lastRound.matches.filter((m) => !m.isBye)) {
+      Object.assign(match, { rawA: 300, rawB: 250 });
+    }
+    advanced.rounds.push(lastRound);
+    const qualified = calculateStandings(advanced).find((team) => team.teamId === entry.teamAId);
+    assert.equal(qualified.played, 4);
+    assert.equal(qualified.matchPoints, stand4[0].matchPoints);
+    assert.equal(qualified.cappedSpread, stand4[0].cappedSpread);
+    const finals = evaluateFinals(advanced);
+    assert.ok([finals.teamAId, finals.teamBId].includes(entry.teamAId));
+  }
+  const incomplete = structuredClone(div);
+  incomplete.rounds[3].matches[0].rawA = null;
+  assert.equal(analyzeGibsonize(incomplete, 5).gibsonTeams.length, 0);
+
+  div.rules.gibsonizeStyle = 'pair_non_contender';
   const info = analyzeGibsonize(div, 5);
   assert.equal(info.gibsonTeams.length, 1, 'Exactly Rank 1 should be Gibsonized');
   assert.equal(info.gibsonTeams[0].teamId, div.teams[0].id);

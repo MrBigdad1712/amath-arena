@@ -1,5 +1,5 @@
 // Excel / CSV Import & Export Helpers (UTF-8 BOM safe for Thai in Microsoft Excel)
-import { calculateStandings, evaluateMatch, evaluateFinals, getTableLabel, createId } from './engine.js?v=20261202a';
+import { calculateStandings, evaluateMatch, evaluateFinals, getTableLabel, createId } from './engine.js?v=20261221a';
 
 function escapeCsv(val) {
   const str = String(val ?? '');
@@ -120,11 +120,12 @@ export function parseTeamsText(rawText, existingCount = 0, codePrefix = 'T') {
 export function exportStandingsCsv(division, tournamentName = 'A-Math') {
   const standings = calculateStandings(division);
   const maxR = division.rounds.length;
+  const showSchools = Boolean(evaluateFinals(division).championId);
   const headers = [
     'อันดับ',
     'รหัสทีม',
     'ชื่อทีม',
-    'โรงเรียน',
+    ...(showSchools ? ['โรงเรียน'] : []),
     'สมาชิก',
     'แข่ง',
     'ชนะ',
@@ -145,7 +146,7 @@ export function exportStandingsCsv(division, tournamentName = 'A-Math') {
       s.rank,
       s.code,
       s.name,
-      s.school,
+      ...(showSchools ? [s.school] : []),
       (s.members || []).join(' / '),
       s.played,
       s.wins,
@@ -223,7 +224,9 @@ export function exportRoundPairingsCsv(division, round) {
     const tbl = getTableLabel(division, m.table, m);
     if (m.isBye) {
       lines.push(
-        [tbl, tA?.name || '', tA?.school || '', '', `+${ev.cappedSpreadA}`, 'BYE', '-', '-', '', '', 'ชนะบาย (+2 คะแนน)'].map(escapeCsv).join(',')
+        [tbl, tA?.name || '', tA?.school || '', '', m.advancesToFinals ? '' : ev.cappedSpreadA,
+          m.advancesToFinals ? '' : 'BYE', '-', '-', '', '',
+          m.advancesToFinals ? 'เข้าชิงทันที' : 'ชนะบาย (+' + ev.pointsA + ' คะแนน)'].map(escapeCsv).join(',')
       );
     } else {
       lines.push(

@@ -14,7 +14,7 @@ export const DEFAULT_RULES = {
   pairingMode: 'koth', // 'koth' | 'swiss' | 'round_robin'
   avoidSameSchoolR1: true,
   gibsonizeR5: true, // Auto Gibsonize in the final qualifying round (Round 5)
-  gibsonizeStyle: 'pair_non_contender', // 'pair_non_contender' (tsh standard) | 'gibson_bye'
+  gibsonizeStyle: 'advance',
   tableLabels: [], // Optional custom board names per division, e.g. ['A1', 'A2', 'B5', ...]
   finalsGames: 2, // 1 (Rule 2.5) or 2 (Rule 7.1-7.5)
   finalsFormatConfirmed: false,
@@ -124,8 +124,8 @@ export function clampSpread(rawSpread, maxSpread) {
  */
 export function evaluateMatch(match, rules, roundMaxSpread) {
   if (match.isBye) {
-    const byePts = Number(rules.byePoints ?? 2);
-    const byeSpread = Number(rules.byeSpread ?? 100);
+    const byePts = match.advancesToFinals ? 0 : Number(rules.byePoints ?? 2);
+    const byeSpread = match.advancesToFinals ? 0 : Number(rules.byeSpread ?? 100);
     return {
       completed: true,
       isBye: true,
@@ -137,7 +137,7 @@ export function evaluateMatch(match, rules, roundMaxSpread) {
       isCapped: false,
       pointsA: byePts,
       pointsB: 0,
-      resultA: 'BYE',
+      resultA: match.advancesToFinals ? null : 'BYE',
       resultB: null,
     };
   }
@@ -256,6 +256,7 @@ export function calculateStandings(division, upToRound = Infinity) {
     const countByes = roundAllNonByeDone || round.roundNumber < latestRoundNum;
 
     for (const m of round.matches) {
+      if (m.advancesToFinals) continue;
       const ev = evaluateMatch(m, rules, cap);
       if (!ev.completed) continue;
 
@@ -503,12 +504,16 @@ export function analyzeGibsonize(division, targetRound = null) {
   const qualRounds = Number(rules.qualifyingRounds || 5);
   const roundNum = targetRound || division.rounds.length + 1;
   const enabled = rules.gibsonizeR5 !== false;
-  const style = rules.gibsonizeStyle || 'pair_non_contender';
+  const style = rules.gibsonizeStyle || 'advance';
   const isFinalQualifyingRound = roundNum === qualRounds && qualRounds >= 2;
   const roundMaxSpread = getRoundMaxSpread(rules, roundNum);
   const standings = calculateStandings(division, roundNum - 1);
 
-  if (!isFinalQualifyingRound || standings.length < 4) {
+  const previousRounds = division.rounds.filter((r) => r.roundNumber < roundNum);
+  const canAdvance = previousRounds.length === roundNum - 1 && previousRounds.every((r) =>
+    r.matches.every((m) => evaluateMatch(m, rules, r.maxSpread).completed)
+  );
+  if (!isFinalQualifyingRound || standings.length < (style === 'advance' ? 3 : 4) || (style === 'advance' && !canAdvance)) {
     return {
       enabled,
       style,
@@ -525,14 +530,20 @@ export function analyzeGibsonize(division, targetRound = null) {
   const rank3 = standings[2];
   const gibsonTeams = [];
   const details = [];
+  const advanceRules = style === 'advance'
+    ? { ...rules, winPoints: Math.max(Number(rules.winPoints ?? 2), Number(rules.drawPoints ?? 1), Number(rules.byePoints ?? 2)) }
+    : rules;
+  const potentialSpread = style === 'advance' && roundMaxSpread > 0
+    ? Math.max(roundMaxSpread, Number(rules.byeSpread ?? 100))
+    : roundMaxSpread;
 
   for (let i = 0; i < 2; i++) {
     const cand = standings[i];
-    if (strictlyUnreachable(cand, rank3, rules, roundMaxSpread, 1)) {
-      const winPts = Number(rules.winPoints ?? 2);
+    if (strictlyUnreachable(cand, rank3, advanceRules, potentialSpread, 1)) {
+      const winPts = Number(advanceRules.winPoints ?? 2);
       const ptsGap = cand.matchPoints - (rank3.matchPoints + winPts);
-      const worstSpread = cand.cappedSpread - roundMaxSpread;
-      const r3BestSpread = rank3.cappedSpread + roundMaxSpread;
+      const worstSpread = cand.cappedSpread - potentialSpread;
+      const r3BestSpread = rank3.cappedSpread + potentialSpread;
       const reason =
         ptsGap > 0
           ? `นำอันดับ 3 (${rank3.name}) ขาด ${cand.matchPoints - rank3.matchPoints} คะแนน (ต่อให้แพ้เกม ${roundNum} ก็ยังนำ)`
@@ -595,7 +606,7 @@ function extractGibsonMatches(division, roundNumber, pool) {
 
   const gibsonMatches = [];
 
-  if (analysis.style === 'gibson_bye') {
+  if (analysis.style === 'gibson_bye' || analysis.style === 'advance') {
     for (const g of pulledGibsons) {
       gibsonMatches.push({
         id: createId('m'),
@@ -609,6 +620,7 @@ function extractGibsonMatches(division, roundNumber, pool) {
         isBye: true,
         isRematch: false,
         isGibson: true,
+        advancesToFinals: analysis.style === 'advance',
         gibsonTeamId: g.teamId,
         gibsonReason: detailMap.get(g.teamId)?.reason || 'การันตีเข้าชิงชนะเลิศ 100% (Gibsonize)',
       });
@@ -718,7 +730,7 @@ function generateKothPairings(division, roundNumber) {
       : []
   );
 
-  if (preAnalysis.style !== 'gibson_bye' && pool.length % 2 === 1) {
+  if (preAnalysis.style === 'pair_non_contender' && pool.length % 2 === 1) {
     const eligibleForBye = pool.filter((t) => !gibsonIdSet.has(t.teamId));
     const byeIdxInElig = pickByeIndex(eligibleForBye);
     if (byeIdxInElig !== -1) {
@@ -805,7 +817,7 @@ function generateSwissPairings(division, roundNumber) {
       : []
   );
 
-  if (preAnalysis.style !== 'gibson_bye' && pool.length % 2 === 1) {
+  if (preAnalysis.style === 'pair_non_contender' && pool.length % 2 === 1) {
     const eligibleForBye = pool.filter((t) => !gibsonIdSet.has(t.teamId));
     const byeIdxInElig = pickByeIndex(eligibleForBye);
     if (byeIdxInElig !== -1) {
@@ -1096,12 +1108,17 @@ export function generateNextRound(division, modeOverride = null) {
 export function evaluateFinals(division) {
   const { finals, rules } = division;
   const standings = calculateStandings(division);
-  const top1 = standings[0] || null;
-  const top2 = standings[1] || null;
-  const top3 = standings[2] || null;
+  const advancedIds = new Set(division.rounds.flatMap((round) =>
+    round.matches.filter((m) => m.advancesToFinals).map((m) => m.teamAId)
+  ));
+  const finalists = standings.filter((s) => advancedIds.has(s.teamId));
+  finalists.push(...standings.filter((s) => !advancedIds.has(s.teamId)).slice(0, Math.max(0, 2 - finalists.length)));
+  const candidateIds = new Set(finalists.map((s) => s.teamId));
+  const [top1, top2] = standings.filter((s) => candidateIds.has(s.teamId));
 
   const teamAId = finals.teamAId || (top1 ? top1.teamId : null);
   const teamBId = finals.teamBId || (top2 ? top2.teamId : null);
+  const top3 = standings.find((s) => s.teamId !== teamAId && s.teamId !== teamBId);
   const invalidSameTeam = Boolean(teamAId && teamBId && teamAId === teamBId);
   const finalsGamesCount = Number(rules.finalsGames ?? 2);
   const penaltyRate = Number(rules.overtimePenaltyPerMin ?? 10);

@@ -720,6 +720,32 @@ tr.row-tie-warn {
   border-left: 4px solid var(--color-success);
 }
 
+.board-search {
+  display: grid;
+  gap: 6px;
+  max-width: 360px;
+  margin: 0 0 14px;
+  font-weight: 700;
+}
+
+.match-card[hidden] {
+  display: none;
+}
+
+.board-team-id {
+  color: var(--color-primary);
+  font-size: 16px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.board-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
 .match-card.bye-card {
   grid-template-columns: 78px 1fr auto;
   background: #EFF6FF;

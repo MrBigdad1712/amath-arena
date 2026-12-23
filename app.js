@@ -1084,13 +1084,14 @@ function boardPublicationButton(id, published) {
   </button>`;
 }
 
-function teamMatchPointsBadge(points) {
-  return `<span class="badge badge-blue">คะแนนสะสม ${points}</span>`;
+function teamSpreadBadge(spread) {
+  const cls = spread > 0 ? 'badge-green' : spread < 0 ? 'badge-red' : 'badge-blue';
+  return `<span class="badge ${cls} mono">ผลต่างสะสม ${fmtSigned(spread)}</span>`;
 }
 
 function renderRoundsTab(panel, div, standings) {
   const teamMap = new Map(div.teams.map((t) => [t.id, t]));
-  const matchPoints = new Map(standings.map((team) => [team.teamId, team.matchPoints]));
+  const cumulativeSpread = new Map(standings.map((team) => [team.teamId, team.cappedSpread]));
   const currentRound = ensureSelectedRound(div);
   const scheduleText = currentRound ? roundScheduleText(div, `qualifying-${currentRound.roundNumber}`) : '';
   const canGenerateNext = div.teams.length >= 2 && div.rounds.length < div.rules.qualifyingRounds;
@@ -1402,7 +1403,7 @@ function renderRoundsTab(panel, div, standings) {
                       ${m.isGibson ? `<span class="badge badge-purple">${m.advancesToFinals ? 'เข้าชิงทันที' : 'GIBSON BYE'}</span>` : `<span class="badge badge-blue">BYE</span>`}
                       ${m.drawA ? `<span class="badge badge-gray">ฉลาก #${m.drawA}</span>` : ''}
                       ${esc(tA.code)} ${esc(tA.name)}
-                      ${teamMatchPointsBadge(matchPoints.get(m.teamAId) ?? 0)}
+                      ${teamSpreadBadge(cumulativeSpread.get(m.teamAId) ?? 0)}
                     </div>
                     <div class="team-sub">${esc(tA.school || '-')} • ${m.isGibson ? esc(m.gibsonReason || 'การันตีเข้าชิงชนะเลิศ 100% — พักรอชิง') : 'ชนะบายอัตโนมัติ'}${byeApplied || m.advancesToFinals ? '' : ' • จะบวกคะแนนเมื่อกรอกผลรอบนี้ครบทุกโต๊ะ'}</div>
                   </div>
@@ -1441,7 +1442,7 @@ function renderRoundsTab(panel, div, standings) {
                     ${currentRound.roundNumber > 1 && rA ? `<span class="badge badge-gray">#${rA.rank}</span>` : ''}
                     ${currentRound.roundNumber === 1 && m.drawA ? `<span class="badge badge-blue">ฉลาก #${m.drawA}</span>` : ''}
                     ${esc(tA.code)} ${esc(tA.name)}
-                    ${teamMatchPointsBadge(matchPoints.get(m.teamAId) ?? 0)}
+                    ${teamSpreadBadge(cumulativeSpread.get(m.teamAId) ?? 0)}
                   </div>
                   <div class="team-sub">${esc(tA.school || '')} • <strong style="color:var(--color-primary);">เริ่มก่อน (1st)</strong></div>
                 </div>
@@ -1470,7 +1471,7 @@ function renderRoundsTab(panel, div, standings) {
                 <div class="team-side">
                   <div class="team-name">
                     ${esc(tB.code)} ${esc(tB.name)}
-                    ${teamMatchPointsBadge(matchPoints.get(m.teamBId) ?? 0)}
+                    ${teamSpreadBadge(cumulativeSpread.get(m.teamBId) ?? 0)}
                     ${isBGibson ? `<span class="badge badge-purple" title="${esc(m.gibsonReason || 'การันตีเข้าชิง 100%')}">GIBSON</span>` : ''}
                     ${currentRound.roundNumber === 1 && m.drawB ? `<span class="badge badge-gray">ฉลาก #${m.drawB}</span>` : ''}
                     ${currentRound.roundNumber > 1 && rB ? `<span class="badge badge-gray">#${rB.rank}</span>` : ''}
@@ -2015,8 +2016,8 @@ function renderFinalsTab(panel, div, standings) {
   const tA = teamMap.get(f.teamAId);
   const tB = teamMap.get(f.teamBId);
 
-  const qualifyingPointsA = tA ? teamMatchPointsBadge(standings.find((team) => team.teamId === tA.id)?.matchPoints ?? 0) : '';
-  const qualifyingPointsB = tB ? teamMatchPointsBadge(standings.find((team) => team.teamId === tB.id)?.matchPoints ?? 0) : '';
+  const qualifyingPointsA = tA ? teamSpreadBadge(standings.find((team) => team.teamId === tA.id)?.cappedSpread ?? 0) : '';
+  const qualifyingPointsB = tB ? teamSpreadBadge(standings.find((team) => team.teamId === tB.id)?.cappedSpread ?? 0) : '';
 
   const teamOptions = (selectedId) =>
     div.teams

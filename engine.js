@@ -338,18 +338,18 @@ export function calculateStandings(division, upToRound = Infinity) {
   // Official ranking order:
   // 1. Match points (Win=2, Draw=1, Loss=0)
   // 2. Cumulative capped spread
-  // 3. Cumulative actual score (totalNetScore)
-  // 4. Raw spread (secondary tie-info)
+  // 3. Cumulative raw spread (breaks ties when matchPoints & cappedSpread are equal)
+  // 4. Total net score
   // 5. Team code / name (deterministic)
   list.sort((a, b) => {
     if (b.matchPoints !== a.matchPoints) return b.matchPoints - a.matchPoints;
     if (b.cappedSpread !== a.cappedSpread) return b.cappedSpread - a.cappedSpread;
-    if (b.totalNetScore !== a.totalNetScore) return b.totalNetScore - a.totalNetScore;
     if (b.rawSpread !== a.rawSpread) return b.rawSpread - a.rawSpread;
+    if (b.totalNetScore !== a.totalNetScore) return b.totalNetScore - a.totalNetScore;
     return (a.code || a.name).localeCompare(b.code || b.name, 'th');
   });
 
-  // Assign official ranks & flag exact ties on (matchPoints + cappedSpread + totalNetScore)
+  // Assign official ranks & flag exact ties on (matchPoints + cappedSpread + rawSpread)
   for (let i = 0; i < list.length; i++) {
     const prev = list[i - 1];
     const curr = list[i];
@@ -358,12 +358,12 @@ export function calculateStandings(division, upToRound = Infinity) {
       prev &&
       prev.matchPoints === curr.matchPoints &&
       prev.cappedSpread === curr.cappedSpread &&
-      prev.totalNetScore === curr.totalNetScore;
+      prev.rawSpread === curr.rawSpread;
     const tiedWithNext =
       next &&
       next.matchPoints === curr.matchPoints &&
       next.cappedSpread === curr.cappedSpread &&
-      next.totalNetScore === curr.totalNetScore;
+      next.rawSpread === curr.rawSpread;
 
     curr.rank = tiedWithPrev ? prev.rank : i + 1;
     curr.displayOrder = i + 1;

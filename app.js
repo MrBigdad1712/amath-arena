@@ -12,7 +12,7 @@ import {
   formatRoundSchedule,
   getTableLabel,
   analyzeGibsonize,
-} from './engine.js?v=20261223e';
+} from './engine.js?v=20261223f';
 import { renderQRSvg } from './qr.js?v=20261202a';
 import {
   parseTeamsText,

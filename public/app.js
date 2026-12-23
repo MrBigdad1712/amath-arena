@@ -12,7 +12,7 @@ import {
   formatRoundSchedule,
   getTableLabel,
   analyzeGibsonize,
-} from './engine.js?v=20261221a';
+} from './engine.js?v=20261223b';
 import { renderQRSvg } from './qr.js?v=20261202a';
 import {
   parseTeamsText,
@@ -622,7 +622,10 @@ function renderMain() {
 function renderTeamsTab(panel, div) {
   const prefix = div.id.includes('secondary') ? 'M' : 'P';
   const nextCode = `${prefix}${String(div.teams.length + 1).padStart(2, '0')}`;
-  const showRRHint = div.teams.length > 0 && div.teams.length < 7 && div.rules.pairingMode !== 'round_robin';
+  const activeTeams = div.teams.filter((t) => !t.withdrawn);
+  const checkedInCount = activeTeams.filter((t) => t.checkedIn).length;
+  const withdrawnCount = div.teams.length - activeTeams.length;
+  const showRRHint = activeTeams.length > 0 && activeTeams.length < 7 && div.rules.pairingMode !== 'round_robin';
 
   panel.innerHTML = `
     ${
@@ -673,12 +676,24 @@ function renderTeamsTab(panel, div) {
 
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">รายชื่อทีมที่ลงทะเบียนแล้ว (${div.teams.length} ทีม)</h2>
-        ${
-          div.teams.length >= 2 && div.rounds.length === 0
-            ? `<button class="btn btn-success btn-sm" id="btn-start-r1-from-teams" type="button">เริ่มประกบคู่เกมที่ 1 →</button>`
-            : ''
-        }
+        <div>
+          <h2 class="card-title">รายชื่อทีมที่ลงทะเบียนแล้ว (${div.teams.length} ทีม)</h2>
+          <div style="font-size:12px;color:var(--color-text-muted);margin-top:2px;">
+            พร้อมแข่ง <strong>${activeTeams.length}</strong> ทีม • เช็กชื่อแล้ว <strong>${checkedInCount}/${activeTeams.length}</strong>${withdrawnCount > 0 ? ` • สละสิทธิ์ <strong>${withdrawnCount}</strong> ทีม` : ''}
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          ${
+            activeTeams.length > 0 && checkedInCount < activeTeams.length
+              ? `<button class="btn btn-outline btn-sm" id="btn-checkin-all" type="button">เช็กชื่อทั้งหมด</button>`
+              : ''
+          }
+          ${
+            activeTeams.length >= 2 && div.rounds.length === 0
+              ? `<button class="btn btn-success btn-sm" id="btn-start-r1-from-teams" type="button">เริ่มประกบคู่เกมที่ 1 →</button>`
+              : ''
+          }
+        </div>
       </div>
       <div class="table-wrap">
         <table>
@@ -688,25 +703,36 @@ function renderTeamsTab(panel, div) {
               <th>ชื่อทีม</th>
               <th>โรงเรียน / สังกัด</th>
               <th>สมาชิก (ไม่เกิน 2 คน)</th>
-              <th class="text-right" style="width:130px;">จัดการ</th>
+              <th style="width:140px;">สถานะ</th>
+              <th class="text-right" style="width:200px;">จัดการ</th>
             </tr>
           </thead>
           <tbody>
             ${
               div.teams.length === 0
-                ? `<tr><td colspan="5" class="text-center" style="padding:36px;color:var(--color-text-muted);">ยังไม่มีรายชื่อทีมในรุ่นนี้ กรอกด้านบน หรือกด "นำเข้าจาก Excel" ได้เลยค่ะ</td></tr>`
+                ? `<tr><td colspan="6" class="text-center" style="padding:36px;color:var(--color-text-muted);">ยังไม่มีรายชื่อทีมในรุ่นนี้ กรอกด้านบน หรือกด "นำเข้าจาก Excel" ได้เลยค่ะ</td></tr>`
                 : div.teams
                     .map(
                       (t) => `
-                  <tr>
+                  <tr style="${t.withdrawn ? 'opacity:0.55;' : ''}">
                     <td class="mono">
                       <strong>${esc(t.code)}</strong>
                       ${Number.isInteger(Number(t.drawNumber)) && Number(t.drawNumber) > 0 ? `<div style="margin-top:2px;"><span class="badge badge-blue" style="font-size:11px;">ฉลาก #${Number(t.drawNumber)}</span></div>` : ''}
                     </td>
-                    <td><strong>${esc(t.name)}</strong></td>
+                    <td>
+                      <strong>${esc(t.name)}</strong>
+                      ${t.withdrawn ? ` <span class="badge badge-red" style="font-size:11px;">สละสิทธิ์</span>` : ''}
+                    </td>
                     <td>${esc(t.school || '-')}</td>
                     <td style="font-size:13px;color:var(--color-text-muted);">${esc((t.members || []).join(' , ') || '-')}</td>
+                    <td>
+                      <label style="display:inline-flex;align-items:center;gap:6px;cursor:${t.withdrawn ? 'not-allowed' : 'pointer'};font-size:13px;">
+                        <input type="checkbox" data-toggle-checkin="${esc(t.id)}" ${t.checkedIn ? 'checked' : ''} ${t.withdrawn ? 'disabled' : ''} />
+                        <span>${t.withdrawn ? 'พักการแข่ง' : t.checkedIn ? 'มาแล้ว' : 'รอเช็กชื่อ'}</span>
+                      </label>
+                    </td>
                     <td class="text-right">
+                      <button class="btn ${t.withdrawn ? 'btn-success' : 'btn-outline'} btn-sm" data-toggle-withdraw="${esc(t.id)}" type="button">${t.withdrawn ? 'คืนสิทธิ์' : 'สละสิทธิ์'}</button>
                       <button class="btn btn-outline btn-sm" data-edit-team="${esc(t.id)}" type="button">แก้</button>
                       <button class="btn btn-danger-outline btn-sm" data-del-team="${esc(t.id)}" type="button">ลบ</button>
                     </td>
@@ -754,6 +780,46 @@ function renderTeamsTab(panel, div) {
   document.getElementById('btn-start-r1-from-teams')?.addEventListener('click', () => {
     activeTab = 'rounds';
     renderMain();
+  });
+
+  document.getElementById('btn-checkin-all')?.addEventListener('click', () => {
+    div.teams.forEach((t) => {
+      if (!t.withdrawn) t.checkedIn = true;
+    });
+    persistState();
+    showToast('เช็กชื่อทีมที่พร้อมแข่งทั้งหมดแล้วค่ะ', 'success');
+    renderAll();
+  });
+
+  panel.querySelectorAll('[data-toggle-checkin]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const t = div.teams.find((x) => x.id === cb.dataset.toggleCheckin);
+      if (!t || t.withdrawn) return;
+      t.checkedIn = cb.checked;
+      persistState();
+      renderAll();
+    });
+  });
+
+  panel.querySelectorAll('[data-toggle-withdraw]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const t = div.teams.find((x) => x.id === btn.dataset.toggleWithdraw);
+      if (!t) return;
+      if (!t.withdrawn) {
+        const msg =
+          div.rounds.length > 0
+            ? `ยืนยันให้ทีม "${t.name}" สละสิทธิ์ใช่ไหมคะ?\nประวัติรอบเดิมจะยังอยู่ครบ แต่ระบบจะไม่จับคู่ทีมนี้ในรอบถัดไปค่ะ`
+            : `ยืนยันให้ทีม "${t.name}" สละสิทธิ์ (ไม่เข้าร่วมประกบคู่) ใช่ไหมคะ?`;
+        if (!confirm(msg)) return;
+        t.withdrawn = true;
+        showToast(`บันทึกสละสิทธิ์ทีม "${t.name}" แล้วค่ะ`, 'info');
+      } else {
+        t.withdrawn = false;
+        showToast(`คืนสิทธิ์การแข่งขันให้ทีม "${t.name}" แล้วค่ะ`, 'success');
+      }
+      persistState();
+      renderAll();
+    });
   });
 
   panel.querySelectorAll('[data-edit-team]').forEach((btn) => {
@@ -943,6 +1009,28 @@ function storeBoardDraft(div, match, score) {
   }
 }
 
+function getAbnormalScoreWarnings(score) {
+  const warnings = [];
+  const rawA = Number(score.rawA);
+  const rawB = Number(score.rawB);
+  const overA = Number(score.overA || 0);
+  const overB = Number(score.overB || 0);
+
+  if (rawA < 0 || rawB < 0) {
+    warnings.push(`• พบคะแนนติดลบ (${rawA} / ${rawB})`);
+  }
+  if (rawA > 800 || rawB > 800) {
+    warnings.push(`• คะแนนสูงผิดปกติ เกิน 800 แต้ม (${rawA} / ${rawB})`);
+  }
+  if (Math.abs(rawA - rawB) > 600) {
+    warnings.push(`• ผลต่างคะแนนสูงผิดปกติ (${Math.abs(rawA - rawB)} แต้ม)`);
+  }
+  if (overA > 10 || overB > 10) {
+    warnings.push(`• เวลาเกินสูงผิดปกติ เกิน 10 นาที (${overA} / ${overB} นาที)`);
+  }
+  return warnings;
+}
+
 function bindBoardScore(panel, div, button, match, published, board = match, onPublish) {
   const card = button.closest('.match-card');
   const selector = '[data-board-publication="' + CSS.escape(button.dataset.boardPublication) + '"]';
@@ -968,6 +1056,13 @@ function bindBoardScore(panel, div, button, match, published, board = match, onP
       Object.assign(match, { rawA: null, rawB: null, overA: 0, overB: 0 });
     } else {
       if (!validScore()) return;
+      const warnings = getAbnormalScoreWarnings(score);
+      if (warnings.length > 0) {
+        const ok = confirm(
+          `⚠️ ตรวจพบตัวเลขที่อาจผิดปกติ:\n${warnings.join('\n')}\n\nยืนยันบันทึกและเผยแพร่คะแนนนี้ใช่ไหมคะ?`
+        );
+        if (!ok) return;
+      }
       onPublish?.();
       Object.assign(match, score);
       try {
@@ -1797,6 +1892,7 @@ function renderStandingsTab(panel, div, standings) {
                           <td>
                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                               <strong>${esc(s.code)} ${esc(s.name)}</strong>
+                              ${s.withdrawn ? `<span class="badge badge-red">สละสิทธิ์</span>` : ''}
                               ${zoneTag}
                               ${gibsonIdSet.has(s.teamId) ? `<span class="badge badge-purple" title="การันตีเข้าชิงชนะเลิศ 100% ก่อนเกมที่ ${qualRounds} (Gibsonize)">GIBSON</span>` : ''}
                               ${s.isCriticalTie ? `<span class="badge badge-red">คะแนนเท่ากัน</span>` : ''}

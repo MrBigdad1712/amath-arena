@@ -378,4 +378,39 @@ function makeDivAfter4Rounds(teamCount, scoresPerRound) {
   console.log('✓ Test 13 passed: Custom table labels (A1/B5, numeric fallback & override)');
 }
 
-console.log('\nAll 13 A-Math Arena tests passed 100%!');
+// Test 14: Check-in & Withdraw (withdrawn teams excluded from future pairings while preserving past history)
+{
+  const st = createInitialState();
+  const div = st.divisions[0];
+  for (let i = 1; i <= 6; i++) {
+    div.teams.push({ id: `w${i}`, code: `W${i}`, name: `Team ${i}`, school: `School ${i}`, checkedIn: true, withdrawn: false });
+  }
+  // Round 1: all 6 active -> 3 playing matches
+  const r1 = generateNextRound(div, 'random');
+  assert.equal(r1.matches.length, 3);
+  r1.matches.forEach((m) => { m.rawA = 400; m.rawB = 350; });
+  div.rounds.push(r1);
+
+  // Withdraw team w6 after Round 1 -> 5 active teams left -> Round 2 must have 2 playing matches + 1 BYE, and w6 must NOT be paired
+  div.teams[5].withdrawn = true;
+  const r2 = generateNextRound(div, 'koth');
+  const r2TeamIds = r2.matches.flatMap((m) => [m.teamAId, m.teamBId]).filter(Boolean);
+  assert.ok(!r2TeamIds.includes('w6'), 'Withdrawn team must not be paired in Round 2');
+  assert.equal(r2TeamIds.length, 5, 'All 5 remaining active teams must be paired or given BYE');
+  assert.equal(r2.matches.filter((m) => m.isBye).length, 1, 'Odd active count (5) must produce 1 BYE');
+
+  // Standings still preserve w6's Round 1 history and mark withdrawn=true
+  const standings = calculateStandings(div);
+  const s6 = standings.find((s) => s.teamId === 'w6');
+  assert.ok(s6, 'Withdrawn team remains in standings history');
+  assert.equal(s6.withdrawn, true);
+  assert.equal(s6.played, 1, 'Withdrawn team keeps Round 1 played count');
+
+  // Round Robin schedule also excludes withdrawn team
+  const rr = generateRoundRobinSchedule(div);
+  const rrTeamIds = new Set(rr.flatMap((r) => r.matches.flatMap((m) => [m.teamAId, m.teamBId]).filter(Boolean)));
+  assert.ok(!rrTeamIds.has('w6'), 'Round Robin must exclude withdrawn team');
+  console.log('✓ Test 14 passed: Check-in & Withdraw excludes withdrawn teams from future pairings while preserving history');
+}
+
+console.log('\nAll 14 A-Math Arena tests passed 100%!');

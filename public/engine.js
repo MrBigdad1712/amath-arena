@@ -22,6 +22,10 @@ export const DEFAULT_RULES = {
   finalsConfirmedAt: null,
 };
 
+export function isTeamActive(team) {
+  return Boolean(team && !team.withdrawn);
+}
+
 export function createId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -224,6 +228,8 @@ export function calculateStandings(division, upToRound = Infinity) {
       name: team.name,
       school: team.school || '',
       members: team.members || [],
+      checkedIn: Boolean(team.checkedIn),
+      withdrawn: Boolean(team.withdrawn),
       played: 0,
       wins: 0,
       draws: 0,
@@ -407,7 +413,7 @@ function orderFirstPlayer(stat1, stat2) {
  * Generate Round 1 Random pairings (optionally avoiding same school)
  */
 function generateRandomPairings(division) {
-  const standings = calculateStandings(division, 0);
+  const standings = calculateStandings(division, 0).filter((s) => !s.withdrawn);
   let pool = shuffle(standings);
   let byeTeam = null;
 
@@ -507,7 +513,7 @@ export function analyzeGibsonize(division, targetRound = null) {
   const style = rules.gibsonizeStyle || 'advance';
   const isFinalQualifyingRound = roundNum === qualRounds && qualRounds >= 2;
   const roundMaxSpread = getRoundMaxSpread(rules, roundNum);
-  const standings = calculateStandings(division, roundNum - 1);
+  const standings = calculateStandings(division, roundNum - 1).filter((s) => !s.withdrawn);
 
   const previousRounds = division.rounds.filter((r) => r.roundNumber < roundNum);
   const canAdvance = previousRounds.length === roundNum - 1 && previousRounds.every((r) =>
@@ -718,7 +724,7 @@ function extractGibsonMatches(division, roundNumber, pool) {
  * Rank 1 vs Rank 2, Rank 3 vs Rank 4, ... (with automatic Round 5 Gibsonization when enabled)
  */
 function generateKothPairings(division, roundNumber) {
-  const standings = calculateStandings(division, roundNumber - 1);
+  const standings = calculateStandings(division, roundNumber - 1).filter((s) => !s.withdrawn);
   let pool = [...standings];
   let byeTeam = null;
 
@@ -806,7 +812,7 @@ function generateKothPairings(division, roundNumber) {
  * Generate Swiss (No-Rematch preference) pairings with backtracking (with automatic Round 5 Gibsonization when enabled)
  */
 function generateSwissPairings(division, roundNumber) {
-  const standings = calculateStandings(division, roundNumber - 1);
+  const standings = calculateStandings(division, roundNumber - 1).filter((s) => !s.withdrawn);
   let pool = [...standings];
   let byeTeam = null;
 
@@ -910,7 +916,7 @@ function generateSwissPairings(division, roundNumber) {
  * Generate full Round Robin schedule (Berger / Circle Method) for < 7 teams (Rule 2.7)
  */
 export function generateRoundRobinSchedule(division) {
-  const teamIds = division.teams.map((t) => t.id);
+  const teamIds = division.teams.filter(isTeamActive).map((t) => t.id);
   if (teamIds.length < 2) return [];
 
   const list = [...teamIds];
@@ -988,9 +994,10 @@ export function generateRoundRobinSchedule(division) {
  * Board 1: #1 vs #2, Board 2: #3 vs #4, ... (Odd last #N gets BYE)
  */
 export function generateManualDrawPairings(division, orderedTeamIds = null) {
-  const n = division.teams.length;
+  const activeTeams = division.teams.filter(isTeamActive);
+  const n = activeTeams.length;
   if (n < 2) {
-    throw new Error('ต้องมีผู้เข้าแข่งขันอย่างน้อย 2 ทีมก่อนเริ่มประกบคู่');
+    throw new Error('ต้องมีผู้เข้าแข่งขันที่พร้อมแข่งอย่างน้อย 2 ทีมก่อนเริ่มประกบคู่');
   }
 
   let orderedTeams;
@@ -998,19 +1005,19 @@ export function generateManualDrawPairings(division, orderedTeamIds = null) {
     if (orderedTeamIds.length !== n) {
       throw new Error(`จำนวนหมายเลขจับฉลากไม่ครบ (มี ${orderedTeamIds.length} จาก ${n} ทีม)`);
     }
-    const teamMap = new Map(division.teams.map((t) => [t.id, t]));
+    const teamMap = new Map(activeTeams.map((t) => [t.id, t]));
     const seen = new Set();
     orderedTeams = orderedTeamIds.map((id, idx) => {
       if (seen.has(id)) throw new Error(`พบทีมซ้ำในลำดับจับฉลากหมายเลข ${idx + 1}`);
       const t = teamMap.get(id);
-      if (!t) throw new Error(`ไม่พบข้อมูลทีมในลำดับจับฉลากหมายเลข ${idx + 1}`);
+      if (!t) throw new Error(`ไม่พบข้อมูลทีมที่พร้อมแข่งในลำดับจับฉลากหมายเลข ${idx + 1}`);
       seen.add(id);
       return { team: t, drawNumber: idx + 1 };
     });
   } else {
     const seenNums = new Set();
     const entries = [];
-    for (const t of division.teams) {
+    for (const t of activeTeams) {
       const num = Number(t.drawNumber);
       if (!Number.isInteger(num) || num < 1 || num > n) {
         throw new Error(`ทีม "${t.name}" ยังไม่ได้กำหนดหมายเลขจับฉลากที่ถูกต้อง (ต้องเป็น 1–${n})`);
@@ -1069,8 +1076,8 @@ export function generateManualDrawPairings(division, orderedTeamIds = null) {
  * Generate the next round for a division
  */
 export function generateNextRound(division, modeOverride = null) {
-  if (division.teams.length < 2) {
-    throw new Error('ต้องมีผู้เข้าแข่งขันอย่างน้อย 2 ทีมก่อนเริ่มประกบคู่');
+  if (division.teams.filter(isTeamActive).length < 2) {
+    throw new Error('ต้องมีผู้เข้าแข่งขันที่พร้อมแข่งอย่างน้อย 2 ทีมก่อนเริ่มประกบคู่');
   }
 
   const nextRoundNum = division.rounds.length + 1;

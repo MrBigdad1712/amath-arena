@@ -1966,6 +1966,9 @@ function renderFinalsPodiumInner(f, teamMap) {
   const third = teamMap.get(f.thirdPlaceId);
   return `
     <div class="podium-card podium-1">
+      <div class="podium-trophy-wrap">
+        <img src="./assets/trophy-champion.jpg" alt="Champion Trophy" class="podium-trophy-img" />
+      </div>
       <div class="podium-medal" style="color:#B45309;">🏆 ชนะเลิศ (Champion)</div>
       <div class="podium-team">${champ ? `${esc(champ.code)} ${esc(champ.name)}` : 'รอผลรอบชิงชนะเลิศ'}</div>
       <div class="podium-school">${champ ? esc(champ.school || '-') : '-'}</div>

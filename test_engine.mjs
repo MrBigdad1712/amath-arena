@@ -413,7 +413,7 @@ function makeDivAfter4Rounds(teamCount, scoresPerRound) {
   console.log('✓ Test 14 passed: Check-in & Withdraw excludes withdrawn teams from future pairings while preserving history');
 }
 
-// Test 15: Tiebreaker on cumulative actual score (totalNetScore) when matchPoints and cappedSpread are tied
+// Test 15: Tiebreaker on cumulative raw spread (rawSpread) when matchPoints and cappedSpread are tied
 {
   const st = createInitialState();
   const div = st.divisions[0];
@@ -423,22 +423,22 @@ function makeDivAfter4Rounds(teamCount, scoresPerRound) {
     { id: 'c', code: 'C', name: 'Team C', school: 'S3' },
     { id: 'd', code: 'D', name: 'Team D', school: 'S4' },
   ];
-  // Both A and C win by +100 spread, but C scored 500 net vs A's 400 net
+  // Both A and C hit the +250 max spread cap, but C won by +320 raw spread vs A's +270 raw spread
   div.rounds.push({
     roundNumber: 1,
     mode: 'random',
     maxSpread: 250,
     matches: [
-      { id: 'm1', table: 1, teamAId: 'a', teamBId: 'b', rawA: 400, rawB: 300, overA: 0, overB: 0, isBye: false },
-      { id: 'm2', table: 2, teamAId: 'c', teamBId: 'd', rawA: 500, rawB: 400, overA: 0, overB: 0, isBye: false },
+      { id: 'm1', table: 1, teamAId: 'a', teamBId: 'b', rawA: 520, rawB: 250, overA: 0, overB: 0, isBye: false },
+      { id: 'm2', table: 2, teamAId: 'c', teamBId: 'd', rawA: 500, rawB: 180, overA: 0, overB: 0, isBye: false },
     ],
   });
   const standings = calculateStandings(div);
-  assert.equal(standings[0].teamId, 'c', 'Higher cumulative actual score (500 vs 400) must rank #1');
+  assert.equal(standings[0].teamId, 'c', 'Higher cumulative raw spread (+320 vs +270) must rank #1');
   assert.equal(standings[0].rank, 1);
   assert.equal(standings[1].teamId, 'a');
-  assert.equal(standings[1].rank, 2, 'Distinct rank when totalNetScore breaks the tie');
-  console.log('✓ Test 15 passed: Cumulative actual score (totalNetScore) breaks ties when matchPoints & cappedSpread are equal');
+  assert.equal(standings[1].rank, 2, 'Distinct rank when rawSpread breaks the tie');
+  console.log('✓ Test 15 passed: Cumulative raw spread (rawSpread) breaks ties when matchPoints & cappedSpread are equal');
 }
 
 console.log('\nAll 15 A-Math Arena tests passed 100%!');

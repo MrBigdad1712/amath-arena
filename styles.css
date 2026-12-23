@@ -1555,3 +1555,261 @@ h1, h2, h3 {
     transition: none !important;
   }
 }
+
+
+/* ============================================================
+   A-MATH VIBRANT BOARD-GAME EDITION (2026-12-23d)
+   Iconic A-Math Bonus Colors: Red, Gold, Emerald, Cyan, Royal Blue
+   ============================================================ */
+:root {
+  --amath-red: #E11D48;
+  --amath-gold: #F59E0B;
+  --amath-emerald: #10B981;
+  --amath-cyan: #06B6D4;
+  --amath-blue: #2563EB;
+  --amath-tile-bg: #FFFDF5;
+  --amath-tile-edge: #E5D4A1;
+}
+
+/* Subtle A-Math Board Grid Background with Soft Ambient Glow */
+body {
+  background-color: #F4F7FC;
+  background-image:
+    radial-gradient(circle at 6% 12%, rgba(225, 29, 72, 0.06) 0%, transparent 28%),
+    radial-gradient(circle at 94% 16%, rgba(6, 182, 212, 0.08) 0%, transparent 30%),
+    radial-gradient(circle at 82% 88%, rgba(245, 158, 11, 0.07) 0%, transparent 32%),
+    radial-gradient(circle at 14% 85%, rgba(16, 185, 129, 0.06) 0%, transparent 30%),
+    linear-gradient(rgba(37, 99, 235, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(37, 99, 235, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+  background-attachment: fixed;
+}
+
+/* Rainbow A-Math Bonus Strip */
+.amath-rainbow-bar {
+  height: 4px;
+  width: 100%;
+  background: linear-gradient(90deg, #E11D48 0%, #F59E0B 25%, #10B981 50%, #06B6D4 75%, #2563EB 100%);
+  background-size: 200% 100%;
+  animation: amathRainbowFlow 6s linear infinite;
+}
+
+@keyframes amathRainbowFlow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+/* Vibrant A-Math Board Header */
+.topbar {
+  background:
+    linear-gradient(120deg, rgba(15, 23, 42, 0.88) 0%, rgba(30, 58, 138, 0.82) 48%, rgba(16, 185, 129, 0.65) 100%),
+    url('./assets/amath-board-banner.jpg') center / cover no-repeat;
+  overflow: hidden;
+}
+
+.topbar-inner {
+  position: relative;
+  z-index: 2;
+}
+
+/* Floating 3D Ivory A-Math Tiles in Header Backdrop */
+.topbar-floating-tiles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.amath-tile {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #FFFDF5 0%, #FEF3C7 100%);
+  color: #0F172A;
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 3px 0 #D97706, 0 6px 14px rgba(0, 0, 0, 0.25);
+  opacity: 0.22;
+  user-select: none;
+  animation: amathTileFloat 5.5s ease-in-out infinite;
+}
+
+.amath-tile sub {
+  font-size: 8px;
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  color: #B45309;
+}
+
+.tile-1 { left: 32%; top: 10px; transform: rotate(-10deg); animation-delay: 0s; }
+.tile-2 { left: 38%; bottom: 6px; transform: rotate(8deg); animation-delay: 0.8s; background: linear-gradient(180deg, #FFE4E6, #FECDD3); box-shadow: 0 3px 0 #E11D48, 0 6px 14px rgba(0,0,0,0.22); }
+.tile-3 { left: 45%; top: 8px; transform: rotate(-6deg); animation-delay: 1.6s; }
+.tile-4 { left: 52%; bottom: 8px; transform: rotate(12deg); animation-delay: 2.4s; background: linear-gradient(180deg, #CFFAFE, #A5F3FC); box-shadow: 0 3px 0 #0891B2, 0 6px 14px rgba(0,0,0,0.22); }
+.tile-5 { left: 59%; top: 12px; transform: rotate(-8deg); animation-delay: 3.1s; }
+
+@keyframes amathTileFloat {
+  0%, 100% { transform: translateY(0) rotate(-6deg); }
+  50% { transform: translateY(-6px) rotate(6deg); }
+}
+
+/* 3D Generated Icons inside Topbar Buttons */
+.btn-with-3d-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 8px;
+}
+
+.btn-3d-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  object-fit: cover;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.btn-with-3d-icon:hover .btn-3d-icon {
+  transform: scale(1.16) rotate(-6deg);
+}
+
+/* Tactile 3D Tile-Style Pills & Buttons */
+.division-bar {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(10px);
+  border-bottom: 2px solid rgba(37, 99, 235, 0.12);
+}
+
+.div-pill {
+  border-radius: 12px;
+  border: 1.5px solid #CBD5E1;
+  box-shadow: 0 2px 0 #CBD5E1;
+}
+
+.div-pill.active {
+  background: linear-gradient(135deg, #2563EB 0%, #06B6D4 100%);
+  color: #FFFFFF;
+  border-color: #1D4ED8;
+  box-shadow: 0 3px 0 #1E3A8A, 0 6px 14px rgba(37, 99, 235, 0.28);
+}
+
+.tab-btn.active {
+  background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+  color: #FFFFFF;
+  box-shadow: 0 3px 0 #1E3A8A, 0 5px 12px rgba(37, 99, 235, 0.25);
+}
+
+.round-pill {
+  border-radius: 10px;
+  box-shadow: 0 2px 0 #CBD5E1;
+}
+
+.round-pill.active {
+  background: linear-gradient(135deg, #E11D48 0%, #F59E0B 100%);
+  color: #FFFFFF;
+  border-color: #BE123C;
+  box-shadow: 0 3px 0 #9F1239, 0 5px 12px rgba(225, 29, 72, 0.25);
+}
+
+/* Vibrant Cards with Colorful A-Math Top Accent */
+.card {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1.5px solid rgba(203, 213, 225, 0.8);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
+.card::before {
+  content: '';
+  display: block;
+  height: 4px;
+  width: 100%;
+  background: linear-gradient(90deg, #E11D48 0%, #F59E0B 28%, #10B981 56%, #06B6D4 80%, #2563EB 100%);
+}
+
+/* Match Cards: Tactile Game-Board Feel */
+.match-card {
+  background: linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%);
+  border: 1.5px solid #D8E2F0;
+  border-top: 3px solid #2563EB;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+}
+
+.match-card:hover {
+  border-top-color: #F59E0B;
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.12);
+}
+
+/* Rank Circles styled like Glossy A-Math Bonus Tiles */
+.rank-circle {
+  border-radius: 9px;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.15);
+  font-family: var(--font-mono);
+}
+
+.rank-circle.rank-1 {
+  background: linear-gradient(135deg, #FDE047 0%, #F59E0B 100%);
+  color: #78350F;
+  box-shadow: 0 3px 0 #B45309, 0 4px 10px rgba(245, 158, 11, 0.35);
+}
+
+.rank-circle.rank-2 {
+  background: linear-gradient(135deg, #E0F2FE 0%, #38BDF8 100%);
+  color: #0C4A6E;
+  box-shadow: 0 3px 0 #0284C7;
+}
+
+.rank-circle.rank-3 {
+  background: linear-gradient(135deg, #FFE4E6 0%, #FB7185 100%);
+  color: #881337;
+  box-shadow: 0 3px 0 #BE123C;
+}
+
+/* Bouncy Tactile Primary & Accent Buttons */
+.btn-primary {
+  box-shadow: 0 3px 0 #1E3A8A, 0 4px 12px rgba(37, 99, 235, 0.28);
+}
+.btn-primary:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #1E3A8A;
+}
+
+.btn-accent {
+  box-shadow: 0 3px 0 #B45309, 0 4px 12px rgba(245, 158, 11, 0.32);
+}
+.btn-accent:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #B45309;
+}
+
+.btn-success {
+  background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+  box-shadow: 0 3px 0 #047857, 0 4px 12px rgba(16, 185, 129, 0.28);
+}
+.btn-success:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #047857;
+}
+
+/* Projector Overlay with Vibrant A-Math Board Banner */
+.projector-overlay {
+  background:
+    linear-gradient(140deg, rgba(11, 17, 32, 0.9) 0%, rgba(30, 58, 138, 0.86) 55%, rgba(16, 185, 129, 0.72) 100%),
+    url('./assets/amath-board-banner.jpg') center / cover no-repeat;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .amath-rainbow-bar,
+  .amath-tile {
+    animation: none !important;
+  }
+}

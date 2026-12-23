@@ -4,12 +4,20 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A-Math Arena — ระบบจัดการแข่งขันและประกบคู่เอแม็ท</title>
-  <link rel="stylesheet" href="./styles.css?v=20261223c" />
+  <link rel="stylesheet" href="./styles.css?v=20261223d" />
 </head>
 <body>
   <!-- Organizer App Root -->
   <div id="app-shell">
     <header class="topbar">
+      <div class="amath-rainbow-bar" aria-hidden="true"></div>
+      <div class="topbar-floating-tiles" aria-hidden="true">
+        <span class="amath-tile tile-1">7<sub>2</sub></span>
+        <span class="amath-tile tile-2">+<sub>2</sub></span>
+        <span class="amath-tile tile-3">5<sub>2</sub></span>
+        <span class="amath-tile tile-4">=<sub>1</sub></span>
+        <span class="amath-tile tile-5">12<sub>3</sub></span>
+      </div>
       <div class="topbar-inner">
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">
@@ -31,16 +39,16 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             <span id="btn-admin-pin-label">เข้าสู่โหมดกรรมการ</span>
           </button>
-          <button class="btn btn-ghost-light btn-sm" id="btn-open-clock" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <button class="btn btn-ghost-light btn-sm btn-with-3d-icon" id="btn-open-clock" type="button">
+            <img src="./assets/icon-clock-3d.jpg" alt="" class="btn-3d-icon" aria-hidden="true" />
             นาฬิกา 22 นาที
           </button>
-          <button class="btn btn-ghost-light btn-sm" id="btn-open-projector" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <button class="btn btn-ghost-light btn-sm btn-with-3d-icon" id="btn-open-projector" type="button">
+            <img src="./assets/icon-projector-3d.jpg" alt="" class="btn-3d-icon" aria-hidden="true" />
             จอโปรเจกเตอร์
           </button>
-          <button class="btn btn-accent btn-sm" id="btn-open-share" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3v1M14 18h1v3"/></svg>
+          <button class="btn btn-accent btn-sm btn-with-3d-icon" id="btn-open-share" type="button">
+            <img src="./assets/icon-share-3d.jpg" alt="" class="btn-3d-icon" aria-hidden="true" />
             แชร์ QR ดูผลสด
           </button>
         </div>
